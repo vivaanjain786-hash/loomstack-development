@@ -1,0 +1,1862 @@
+Total public tables: 82
+
+
+================================================================================
+TABLE: agent
+================================================================================
+
+COLUMNS:
+  agent_id | UUID | nullable=False
+  agent_name | TEXT | nullable=False
+  phone | TEXT | nullable=True
+  status | TEXT | nullable=False
+
+PRIMARY KEY: ['agent_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+  ['agent_name']
+
+================================================================================
+TABLE: app_user
+================================================================================
+
+COLUMNS:
+  user_id | UUID | nullable=False
+  full_name | VARCHAR(160) | nullable=False
+  email | VARCHAR(320) | nullable=False
+  phone_e164 | VARCHAR(20) | nullable=True
+  auth_provider | VARCHAR(40) | nullable=True
+  auth_subject | VARCHAR(255) | nullable=True
+  password_hash | TEXT | nullable=True
+  status | VARCHAR(20) | nullable=False
+  email_verified_at | TIMESTAMP | nullable=True
+  phone_verified_at | TIMESTAMP | nullable=True
+  last_login_at | TIMESTAMP | nullable=True
+  created_at | TIMESTAMP | nullable=False
+  updated_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['user_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: audit_event
+================================================================================
+
+COLUMNS:
+  audit_event_id | UUID | nullable=False
+  actor_user_id | UUID | nullable=True
+  company_id | UUID | nullable=True
+  action | TEXT | nullable=False
+  entity_type | TEXT | nullable=False
+  entity_id | UUID | nullable=True
+  outcome | TEXT | nullable=False
+  reason | TEXT | nullable=True
+  before_after | JSONB | nullable=True
+  correlation_id | UUID | nullable=True
+  occurred_at | TIMESTAMP | nullable=False
+  previous_hash | TEXT | nullable=True
+  event_hash | TEXT | nullable=True
+
+PRIMARY KEY: ['audit_event_id']
+
+FOREIGN KEYS:
+  ['actor_user_id'] -> app_user['user_id']
+  ['company_id'] -> company['company_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: brand_owner
+================================================================================
+
+COLUMNS:
+  brand_owner_id | UUID | nullable=False
+  owner_name | TEXT | nullable=False
+  status | TEXT | nullable=False
+
+PRIMARY KEY: ['brand_owner_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+  ['owner_name']
+
+================================================================================
+TABLE: brand_range
+================================================================================
+
+COLUMNS:
+  brand_range_id | UUID | nullable=False
+  brand_owner_id | UUID | nullable=True
+  mill_id | UUID | nullable=True
+  range_code | TEXT | nullable=False
+  range_name | TEXT | nullable=False
+  grade_required | BOOLEAN | nullable=False
+  status | TEXT | nullable=False
+
+PRIMARY KEY: ['brand_range_id']
+
+FOREIGN KEYS:
+  ['brand_owner_id'] -> brand_owner['brand_owner_id']
+  ['mill_id'] -> mill['mill_id']
+
+UNIQUE CONSTRAINTS:
+  ['range_code']
+
+================================================================================
+TABLE: business_event
+================================================================================
+
+COLUMNS:
+  event_id | UUID | nullable=False
+  company_id | UUID | nullable=True
+  event_type | TEXT | nullable=False
+  source_type | TEXT | nullable=False
+  source_id | UUID | nullable=False
+  occurred_at | TIMESTAMP | nullable=False
+  correlation_id | UUID | nullable=True
+  idempotency_key | TEXT | nullable=False
+  payload | JSONB | nullable=False
+
+PRIMARY KEY: ['event_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+
+UNIQUE CONSTRAINTS:
+  ['idempotency_key']
+
+================================================================================
+TABLE: challan_number_sequence
+================================================================================
+
+COLUMNS:
+  sequence_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  financial_year | TEXT | nullable=False
+  prefix | TEXT | nullable=False
+  next_number | BIGINT | nullable=False
+
+PRIMARY KEY: ['sequence_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+
+UNIQUE CONSTRAINTS:
+  ['company_id', 'financial_year']
+
+================================================================================
+TABLE: company
+================================================================================
+
+COLUMNS:
+  company_id | UUID | nullable=False
+  company_code | VARCHAR(20) | nullable=False
+  display_name | VARCHAR(160) | nullable=False
+  legal_name | VARCHAR(200) | nullable=True
+  status | VARCHAR(20) | nullable=False
+  created_at | TIMESTAMP | nullable=False
+  updated_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['company_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+  ['company_code']
+  ['company_id', 'company_code']
+
+================================================================================
+TABLE: company_profile
+================================================================================
+
+COLUMNS:
+  company_profile_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  version_no | INTEGER | nullable=False
+  effective_from | DATE | nullable=False
+  effective_to | DATE | nullable=True
+  gstin | VARCHAR(15) | nullable=True
+  pan | VARCHAR(10) | nullable=True
+  registered_business_name | VARCHAR(200) | nullable=True
+  address_line_1 | VARCHAR(200) | nullable=True
+  address_line_2 | VARCHAR(200) | nullable=True
+  city | VARCHAR(100) | nullable=True
+  district | VARCHAR(100) | nullable=True
+  state_code | VARCHAR(2) | nullable=True
+  state_name | VARCHAR(100) | nullable=True
+  pin_code | VARCHAR(6) | nullable=True
+  country_code | CHAR(2) | nullable=False
+  signatory_name | VARCHAR(160) | nullable=True
+  invoice_settings | JSONB | nullable=False
+  bank_account_reference | TEXT | nullable=True
+  bank_account_last4 | CHAR(4) | nullable=True
+  is_current | BOOLEAN | nullable=False
+  created_at | TIMESTAMP | nullable=False
+  created_by | UUID | nullable=True
+
+PRIMARY KEY: ['company_profile_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['created_by'] -> app_user['user_id']
+
+UNIQUE CONSTRAINTS:
+  ['company_id', 'version_no']
+
+================================================================================
+TABLE: credit_debit_note
+================================================================================
+
+COLUMNS:
+  note_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  invoice_id | UUID | nullable=False
+  note_type | TEXT | nullable=False
+  note_number | TEXT | nullable=False
+  reason | TEXT | nullable=False
+  amount | NUMERIC(16, 2) | nullable=False
+  status | TEXT | nullable=False
+  approved_by | UUID | nullable=True
+
+PRIMARY KEY: ['note_id']
+
+FOREIGN KEYS:
+  ['approved_by'] -> app_user['user_id']
+  ['company_id'] -> company['company_id']
+  ['company_id', 'invoice_id'] -> sales_invoice['company_id', 'invoice_id']
+
+UNIQUE CONSTRAINTS:
+  ['company_id', 'note_number']
+
+================================================================================
+TABLE: customer_address
+================================================================================
+
+COLUMNS:
+  address_id | UUID | nullable=False
+  customer_account_id | UUID | nullable=False
+  address_type | TEXT | nullable=False
+  address_line_1 | TEXT | nullable=False
+  address_line_2 | TEXT | nullable=True
+  city | TEXT | nullable=False
+  state_code | TEXT | nullable=True
+  pin_code | TEXT | nullable=True
+  country_code | CHAR(2) | nullable=False
+  is_default | BOOLEAN | nullable=False
+  verification_status | TEXT | nullable=False
+
+PRIMARY KEY: ['address_id']
+
+FOREIGN KEYS:
+  ['customer_account_id'] -> customer_company_account['customer_account_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: customer_agent_assignment
+================================================================================
+
+COLUMNS:
+  assignment_id | UUID | nullable=False
+  customer_account_id | UUID | nullable=False
+  agent_id | UUID | nullable=False
+  valid_from | TIMESTAMP | nullable=False
+  valid_to | TIMESTAMP | nullable=True
+  assigned_by | UUID | nullable=True
+  ended_by | UUID | nullable=True
+  reason | TEXT | nullable=True
+
+PRIMARY KEY: ['assignment_id']
+
+FOREIGN KEYS:
+  ['agent_id'] -> agent['agent_id']
+  ['assigned_by'] -> app_user['user_id']
+  ['customer_account_id'] -> customer_company_account['customer_account_id']
+  ['ended_by'] -> app_user['user_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: customer_collection_confirmation
+================================================================================
+
+COLUMNS:
+  confirmation_id | UUID | nullable=False
+  dispatch_id | UUID | nullable=False
+  contact_id | UUID | nullable=True
+  requested_at | TIMESTAMP | nullable=False
+  response_status | TEXT | nullable=False
+  responded_at | TIMESTAMP | nullable=True
+  provider_message_id | TEXT | nullable=True
+  evidence_document_id | UUID | nullable=True
+
+PRIMARY KEY: ['confirmation_id']
+
+FOREIGN KEYS:
+  ['contact_id'] -> customer_contact['contact_id']
+  ['dispatch_id'] -> sales_dispatch['dispatch_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: customer_company_account
+================================================================================
+
+COLUMNS:
+  customer_account_id | UUID | nullable=False
+  customer_identity_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  account_status | TEXT | nullable=False
+  credit_days | INTEGER | nullable=False
+  credit_limit | NUMERIC(16, 2) | nullable=True
+  portal_status | TEXT | nullable=False
+
+PRIMARY KEY: ['customer_account_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['customer_identity_id'] -> customer_identity['customer_identity_id']
+
+UNIQUE CONSTRAINTS:
+  ['company_id', 'customer_account_id']
+  ['company_id', 'customer_identity_id']
+
+================================================================================
+TABLE: customer_contact
+================================================================================
+
+COLUMNS:
+  contact_id | UUID | nullable=False
+  customer_account_id | UUID | nullable=False
+  contact_type | TEXT | nullable=False
+  contact_name | TEXT | nullable=False
+  phone | TEXT | nullable=True
+  email | TEXT | nullable=True
+  is_primary | BOOLEAN | nullable=False
+  consent_status | TEXT | nullable=False
+
+PRIMARY KEY: ['contact_id']
+
+FOREIGN KEYS:
+  ['customer_account_id'] -> customer_company_account['customer_account_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: customer_delivery_challan
+================================================================================
+
+COLUMNS:
+  customer_challan_id | UUID | nullable=False
+  dispatch_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  financial_year | TEXT | nullable=False
+  sequence_no | BIGINT | nullable=False
+  challan_number | TEXT | nullable=False
+  finalised_at | TIMESTAMP | nullable=True
+  cancelled_at | TIMESTAMP | nullable=True
+  status | TEXT | nullable=False
+
+PRIMARY KEY: ['customer_challan_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['dispatch_id'] -> sales_dispatch['dispatch_id']
+
+UNIQUE CONSTRAINTS:
+  ['company_id', 'financial_year', 'challan_number']
+  ['dispatch_id']
+
+================================================================================
+TABLE: customer_identity
+================================================================================
+
+COLUMNS:
+  customer_identity_id | UUID | nullable=False
+  display_name | TEXT | nullable=False
+  legal_name | TEXT | nullable=True
+  pan | TEXT | nullable=True
+  gstin | TEXT | nullable=True
+  identity_status | TEXT | nullable=False
+
+PRIMARY KEY: ['customer_identity_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: customer_portal_membership
+================================================================================
+
+COLUMNS:
+  membership_id | UUID | nullable=False
+  user_id | UUID | nullable=False
+  customer_account_id | UUID | nullable=False
+  status | TEXT | nullable=False
+  granted_at | TIMESTAMP | nullable=False
+  revoked_at | TIMESTAMP | nullable=True
+
+PRIMARY KEY: ['membership_id']
+
+FOREIGN KEYS:
+  ['customer_account_id'] -> customer_company_account['customer_account_id']
+  ['user_id'] -> app_user['user_id']
+
+UNIQUE CONSTRAINTS:
+  ['user_id', 'customer_account_id']
+
+================================================================================
+TABLE: customer_return_case
+================================================================================
+
+COLUMNS:
+  return_case_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  dispatch_id | UUID | nullable=False
+  invoice_id | UUID | nullable=False
+  requested_at | TIMESTAMP | nullable=False
+  received_at | TIMESTAMP | nullable=True
+  status | TEXT | nullable=False
+  inspected_by | UUID | nullable=True
+  approved_at | TIMESTAMP | nullable=True
+
+PRIMARY KEY: ['return_case_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['inspected_by'] -> app_user['user_id']
+  ['company_id', 'dispatch_id'] -> sales_dispatch['company_id', 'dispatch_id']
+  ['company_id', 'invoice_id'] -> sales_invoice['company_id', 'invoice_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: customer_return_line
+================================================================================
+
+COLUMNS:
+  return_line_id | UUID | nullable=False
+  return_case_id | UUID | nullable=False
+  dispatch_line_id | UUID | nullable=False
+  inventory_unit_id | UUID | nullable=True
+  returned_metres | NUMERIC(14, 3) | nullable=True
+  returned_taka_count | INTEGER | nullable=False
+  returned_roll_count | INTEGER | nullable=False
+  condition | TEXT | nullable=True
+  saleable_metres | NUMERIC(14, 3) | nullable=True
+  saleable_taka_count | INTEGER | nullable=False
+  saleable_roll_count | INTEGER | nullable=False
+  disposition | TEXT | nullable=True
+
+PRIMARY KEY: ['return_line_id']
+
+FOREIGN KEYS:
+  ['dispatch_line_id'] -> dispatch_line['dispatch_line_id']
+  ['inventory_unit_id'] -> inventory_unit['unit_id']
+  ['return_case_id'] -> customer_return_case['return_case_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: dispatch_line
+================================================================================
+
+COLUMNS:
+  dispatch_line_id | UUID | nullable=False
+  dispatch_id | UUID | nullable=False
+  invoice_line_id | UUID | nullable=False
+  order_line_id | UUID | nullable=False
+  design_id | UUID | nullable=False
+  shade_id | UUID | nullable=True
+  dispatched_metres | NUMERIC(14, 3) | nullable=True
+  dispatched_taka_count | INTEGER | nullable=False
+  dispatched_roll_count | INTEGER | nullable=False
+
+PRIMARY KEY: ['dispatch_line_id']
+
+FOREIGN KEYS:
+  ['design_id'] -> fabric_design['design_id']
+  ['dispatch_id'] -> sales_dispatch['dispatch_id']
+  ['invoice_line_id'] -> sales_invoice_line['invoice_line_id']
+  ['order_line_id'] -> sales_order_line['order_line_id']
+  ['shade_id'] -> fabric_shade['shade_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: dispatch_packaging
+================================================================================
+
+COLUMNS:
+  packaging_id | UUID | nullable=False
+  dispatch_id | UUID | nullable=False
+  bale_count | INTEGER | nullable=False
+  takka_count_if_known | INTEGER | nullable=True
+  loose_takka_count | INTEGER | nullable=True
+  notes | TEXT | nullable=True
+
+PRIMARY KEY: ['packaging_id']
+
+FOREIGN KEYS:
+  ['dispatch_id'] -> sales_dispatch['dispatch_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: document_asset
+================================================================================
+
+COLUMNS:
+  document_id | UUID | nullable=False
+  storage_key | TEXT | nullable=False
+  checksum_sha256 | CHAR(64) | nullable=False
+  mime_type | TEXT | nullable=False
+  byte_size | BIGINT | nullable=False
+  uploaded_at | TIMESTAMP | nullable=False
+  encryption_key_ref | TEXT | nullable=True
+  retention_status | TEXT | nullable=False
+  original_filename | TEXT | nullable=True
+
+PRIMARY KEY: ['document_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+  ['storage_key']
+
+================================================================================
+TABLE: email_attachment
+================================================================================
+
+COLUMNS:
+  email_attachment_id | UUID | nullable=False
+  email_id | UUID | nullable=False
+  document_id | UUID | nullable=False
+
+PRIMARY KEY: ['email_attachment_id']
+
+FOREIGN KEYS:
+  ['document_id'] -> document_asset['document_id']
+  ['email_id'] -> email_message['email_id']
+
+UNIQUE CONSTRAINTS:
+  ['email_id', 'document_id']
+
+================================================================================
+TABLE: email_message
+================================================================================
+
+COLUMNS:
+  email_id | UUID | nullable=False
+  provider_message_id | TEXT | nullable=False
+  thread_id | TEXT | nullable=True
+  sender | TEXT | nullable=True
+  received_at | TIMESTAMP | nullable=True
+  subject | TEXT | nullable=True
+  metadata | JSONB | nullable=False
+
+PRIMARY KEY: ['email_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+  ['provider_message_id']
+
+================================================================================
+TABLE: eway_bill_record
+================================================================================
+
+COLUMNS:
+  eway_bill_id | UUID | nullable=False
+  dispatch_id | UUID | nullable=False
+  required_status | TEXT | nullable=False
+  eway_bill_number | TEXT | nullable=True
+  validity | JSONB | nullable=True
+  generated_by_party | TEXT | nullable=True
+  validation_status | TEXT | nullable=False
+
+PRIMARY KEY: ['eway_bill_id']
+
+FOREIGN KEYS:
+  ['dispatch_id'] -> sales_dispatch['dispatch_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: extraction_result
+================================================================================
+
+COLUMNS:
+  extraction_id | UUID | nullable=False
+  ocr_job_id | UUID | nullable=False
+  raw_payload | JSONB | nullable=False
+  field_confidence | JSONB | nullable=False
+  parser_version | TEXT | nullable=True
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['extraction_id']
+
+FOREIGN KEYS:
+  ['ocr_job_id'] -> ocr_job['ocr_job_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: fabric_design
+================================================================================
+
+COLUMNS:
+  design_id | UUID | nullable=False
+  mill_id | UUID | nullable=False
+  quality_id | UUID | nullable=False
+  style_id | UUID | nullable=True
+  design_number | TEXT | nullable=False
+  design_name | TEXT | nullable=True
+  raw_identifier | TEXT | nullable=True
+  status | TEXT | nullable=False
+
+PRIMARY KEY: ['design_id']
+
+FOREIGN KEYS:
+  ['mill_id'] -> mill['mill_id']
+  ['quality_id'] -> fabric_quality['quality_id']
+  ['style_id'] -> mill_style['style_id']
+
+UNIQUE CONSTRAINTS:
+  ['quality_id', 'design_number']
+
+================================================================================
+TABLE: fabric_quality
+================================================================================
+
+COLUMNS:
+  quality_id | UUID | nullable=False
+  mill_id | UUID | nullable=False
+  brand_range_id | UUID | nullable=True
+  quality_code | TEXT | nullable=True
+  quality_name | TEXT | nullable=False
+  grade | TEXT | nullable=True
+  status | TEXT | nullable=False
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['quality_id']
+
+FOREIGN KEYS:
+  ['brand_range_id'] -> brand_range['brand_range_id']
+  ['mill_id'] -> mill['mill_id']
+
+UNIQUE CONSTRAINTS:
+  ['mill_id', 'quality_name', 'grade']
+
+================================================================================
+TABLE: fabric_sample
+================================================================================
+
+COLUMNS:
+  sample_id | UUID | nullable=False
+  sample_book_id | UUID | nullable=False
+  design_id | UUID | nullable=True
+  shade_id | UUID | nullable=True
+  sample_reference | TEXT | nullable=True
+  source_label | TEXT | nullable=True
+  status | TEXT | nullable=False
+  source_document_id | UUID | nullable=True
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['sample_id']
+
+FOREIGN KEYS:
+  ['design_id'] -> fabric_design['design_id']
+  ['sample_book_id'] -> sample_book['sample_book_id']
+  ['shade_id'] -> fabric_shade['shade_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: fabric_shade
+================================================================================
+
+COLUMNS:
+  shade_id | UUID | nullable=False
+  design_id | UUID | nullable=False
+  shade_number | TEXT | nullable=False
+  shade_name | TEXT | nullable=True
+  source_namespace | TEXT | nullable=False
+  status | TEXT | nullable=False
+
+PRIMARY KEY: ['shade_id']
+
+FOREIGN KEYS:
+  ['design_id'] -> fabric_design['design_id']
+
+UNIQUE CONSTRAINTS:
+  ['design_id', 'source_namespace', 'shade_number']
+
+================================================================================
+TABLE: goods_receipt
+================================================================================
+
+COLUMNS:
+  receipt_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  po_id | UUID | nullable=False
+  received_at | TIMESTAMP | nullable=False
+  received_by | UUID | nullable=True
+  status | TEXT | nullable=False
+  notes | TEXT | nullable=True
+
+PRIMARY KEY: ['receipt_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['po_id'] -> procurement_order['po_id']
+  ['received_by'] -> app_user['user_id']
+
+UNIQUE CONSTRAINTS:
+  ['company_id', 'receipt_id']
+
+================================================================================
+TABLE: goods_receipt_line
+================================================================================
+
+COLUMNS:
+  receipt_line_id | UUID | nullable=False
+  receipt_id | UUID | nullable=False
+  po_line_id | UUID | nullable=False
+  physical_taka_count | INTEGER | nullable=False
+  physical_roll_count | INTEGER | nullable=False
+  declared_metres | NUMERIC(14, 3) | nullable=True
+  accepted_taka_count | INTEGER | nullable=False
+  accepted_roll_count | INTEGER | nullable=False
+  accepted_metres | NUMERIC(14, 3) | nullable=True
+  rejected_taka_count | INTEGER | nullable=False
+  rejected_roll_count | INTEGER | nullable=False
+  rejected_metres | NUMERIC(14, 3) | nullable=True
+  discrepancy_reason | TEXT | nullable=True
+
+PRIMARY KEY: ['receipt_line_id']
+
+FOREIGN KEYS:
+  ['po_line_id'] -> procurement_order_line['po_line_id']
+  ['receipt_id'] -> goods_receipt['receipt_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: integration_connection
+================================================================================
+
+COLUMNS:
+  connection_id | UUID | nullable=False
+  provider | TEXT | nullable=False
+  environment | TEXT | nullable=False
+  sender_identity | TEXT | nullable=True
+  status | TEXT | nullable=False
+  secret_reference | TEXT | nullable=True
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['connection_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+  ['provider', 'environment', 'sender_identity']
+
+================================================================================
+TABLE: inventory_location
+================================================================================
+
+COLUMNS:
+  location_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  parent_location_id | UUID | nullable=True
+  location_code | TEXT | nullable=False
+  location_name | TEXT | nullable=False
+  status | TEXT | nullable=False
+
+PRIMARY KEY: ['location_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['parent_location_id'] -> inventory_location['location_id']
+
+UNIQUE CONSTRAINTS:
+  ['company_id', 'location_code']
+  ['company_id', 'location_id']
+
+================================================================================
+TABLE: inventory_reservation
+================================================================================
+
+COLUMNS:
+  reservation_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  sales_order_id | UUID | nullable=True
+  status | TEXT | nullable=False
+  created_at | TIMESTAMP | nullable=False
+  expires_at | TIMESTAMP | nullable=True
+  created_by | UUID | nullable=True
+
+PRIMARY KEY: ['reservation_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['created_by'] -> app_user['user_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: inventory_unit
+================================================================================
+
+COLUMNS:
+  unit_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  design_id | UUID | nullable=False
+  shade_id | UUID | nullable=True
+  unit_type | TEXT | nullable=False
+  internal_code | TEXT | nullable=False
+  measured_metres | NUMERIC(14, 3) | nullable=True
+  location_id | UUID | nullable=True
+  source_receipt_line_id | UUID | nullable=True
+  unit_status | TEXT | nullable=False
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['unit_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['design_id'] -> fabric_design['design_id']
+  ['location_id'] -> inventory_location['location_id']
+  ['shade_id'] -> fabric_shade['shade_id']
+  ['source_receipt_line_id'] -> goods_receipt_line['receipt_line_id']
+
+UNIQUE CONSTRAINTS:
+  ['company_id', 'internal_code']
+  ['company_id', 'unit_id']
+
+================================================================================
+TABLE: loomstack_dummy_seed_registry
+================================================================================
+
+COLUMNS:
+  batch_id | TEXT | nullable=False
+  table_name | TEXT | nullable=False
+  row_id | UUID | nullable=False
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['batch_id', 'table_name', 'row_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: lr_record
+================================================================================
+
+COLUMNS:
+  lr_id | UUID | nullable=False
+  dispatch_id | UUID | nullable=False
+  transporter_id | UUID | nullable=False
+  lr_number | TEXT | nullable=False
+  lr_date | DATE | nullable=True
+  received_by_office_at | TIMESTAMP | nullable=True
+  handed_to_customer_at | TIMESTAMP | nullable=True
+  handover_method | TEXT | nullable=True
+
+PRIMARY KEY: ['lr_id']
+
+FOREIGN KEYS:
+  ['dispatch_id'] -> sales_dispatch['dispatch_id']
+  ['transporter_id'] -> transporter['transporter_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: mill
+================================================================================
+
+COLUMNS:
+  mill_id | UUID | nullable=False
+  mill_code | TEXT | nullable=False
+  mill_name | TEXT | nullable=False
+  procurement_status | TEXT | nullable=False
+  status | TEXT | nullable=False
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['mill_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+  ['mill_code']
+  ['mill_name']
+
+================================================================================
+TABLE: mill_style
+================================================================================
+
+COLUMNS:
+  style_id | UUID | nullable=False
+  mill_id | UUID | nullable=False
+  style_name | TEXT | nullable=False
+  status | TEXT | nullable=False
+
+PRIMARY KEY: ['style_id']
+
+FOREIGN KEYS:
+  ['mill_id'] -> mill['mill_id']
+
+UNIQUE CONSTRAINTS:
+  ['mill_id', 'style_name']
+
+================================================================================
+TABLE: mill_supplier_relationship
+================================================================================
+
+COLUMNS:
+  relationship_id | UUID | nullable=False
+  mill_id | UUID | nullable=False
+  supplier_id | UUID | nullable=False
+  territory_code | TEXT | nullable=False
+  valid_from | DATE | nullable=False
+  valid_to | DATE | nullable=True
+  is_direct_purchase_allowed | BOOLEAN | nullable=False
+  status | TEXT | nullable=False
+
+PRIMARY KEY: ['relationship_id']
+
+FOREIGN KEYS:
+  ['mill_id'] -> mill['mill_id']
+  ['supplier_id'] -> supplier['supplier_id']
+
+UNIQUE CONSTRAINTS:
+  ['mill_id', 'supplier_id', 'valid_from']
+
+================================================================================
+TABLE: notification
+================================================================================
+
+COLUMNS:
+  notification_id | UUID | nullable=False
+  event_id | UUID | nullable=False
+  route_id | UUID | nullable=False
+  template_version | TEXT | nullable=False
+  status | TEXT | nullable=False
+  scheduled_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['notification_id']
+
+FOREIGN KEYS:
+  ['event_id'] -> business_event['event_id']
+  ['route_id'] -> recipient_route['route_id']
+
+UNIQUE CONSTRAINTS:
+  ['event_id', 'route_id', 'template_version']
+
+================================================================================
+TABLE: notification_attempt
+================================================================================
+
+COLUMNS:
+  attempt_id | UUID | nullable=False
+  notification_id | UUID | nullable=False
+  connection_id | UUID | nullable=True
+  provider_message_id | TEXT | nullable=True
+  status | TEXT | nullable=False
+  response | JSONB | nullable=True
+  attempted_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['attempt_id']
+
+FOREIGN KEYS:
+  ['connection_id'] -> integration_connection['connection_id']
+  ['notification_id'] -> notification['notification_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: ocr_job
+================================================================================
+
+COLUMNS:
+  ocr_job_id | UUID | nullable=False
+  document_id | UUID | nullable=False
+  engine | TEXT | nullable=False
+  engine_version | TEXT | nullable=True
+  status | TEXT | nullable=False
+  submitted_at | TIMESTAMP | nullable=False
+  completed_at | TIMESTAMP | nullable=True
+  error | TEXT | nullable=True
+
+PRIMARY KEY: ['ocr_job_id']
+
+FOREIGN KEYS:
+  ['document_id'] -> document_asset['document_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: outbox_message
+================================================================================
+
+COLUMNS:
+  outbox_id | UUID | nullable=False
+  event_id | UUID | nullable=False
+  status | TEXT | nullable=False
+  attempts | INTEGER | nullable=False
+  available_at | TIMESTAMP | nullable=False
+  last_error | TEXT | nullable=True
+
+PRIMARY KEY: ['outbox_id']
+
+FOREIGN KEYS:
+  ['event_id'] -> business_event['event_id']
+
+UNIQUE CONSTRAINTS:
+  ['event_id']
+
+================================================================================
+TABLE: payment_allocation
+================================================================================
+
+COLUMNS:
+  payment_allocation_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  payment_receipt_id | UUID | nullable=False
+  invoice_id | UUID | nullable=False
+  amount | NUMERIC(16, 2) | nullable=False
+  allocated_at | TIMESTAMP | nullable=False
+  reversed_at | TIMESTAMP | nullable=True
+
+PRIMARY KEY: ['payment_allocation_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['invoice_id'] -> sales_invoice['invoice_id']
+  ['payment_receipt_id'] -> payment_receipt['payment_receipt_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: payment_receipt
+================================================================================
+
+COLUMNS:
+  payment_receipt_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  customer_account_id | UUID | nullable=False
+  receipt_date | DATE | nullable=False
+  amount | NUMERIC(16, 2) | nullable=False
+  payment_mode | TEXT | nullable=False
+  reference | TEXT | nullable=True
+  status | TEXT | nullable=False
+
+PRIMARY KEY: ['payment_receipt_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['customer_account_id'] -> customer_company_account['customer_account_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: permission
+================================================================================
+
+COLUMNS:
+  permission_id | UUID | nullable=False
+  module_code | VARCHAR(40) | nullable=False
+  action_code | VARCHAR(40) | nullable=False
+  description | TEXT | nullable=True
+  is_owner_only | BOOLEAN | nullable=False
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['permission_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+  ['module_code', 'action_code']
+
+================================================================================
+TABLE: procurement_order
+================================================================================
+
+COLUMNS:
+  po_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  supplier_id | UUID | nullable=False
+  mill_id | UUID | nullable=False
+  po_number | TEXT | nullable=False
+  status | TEXT | nullable=False
+  current_version | INTEGER | nullable=False
+  created_by | UUID | nullable=True
+  approved_by | UUID | nullable=True
+  approved_at | TIMESTAMP | nullable=True
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['po_id']
+
+FOREIGN KEYS:
+  ['approved_by'] -> app_user['user_id']
+  ['company_id'] -> company['company_id']
+  ['created_by'] -> app_user['user_id']
+  ['mill_id'] -> mill['mill_id']
+  ['supplier_id'] -> supplier['supplier_id']
+
+UNIQUE CONSTRAINTS:
+  ['company_id', 'po_id']
+  ['company_id', 'po_number']
+
+================================================================================
+TABLE: procurement_order_line
+================================================================================
+
+COLUMNS:
+  po_line_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  po_id | UUID | nullable=False
+  line_no | INTEGER | nullable=False
+  design_id | UUID | nullable=True
+  shade_id | UUID | nullable=True
+  raw_description | TEXT | nullable=False
+  requested_metres | NUMERIC(14, 3) | nullable=True
+  requested_taka_count | INTEGER | nullable=True
+  unit_code | TEXT | nullable=False
+  rate | NUMERIC(14, 4) | nullable=True
+  currency_code | CHAR(3) | nullable=False
+
+PRIMARY KEY: ['po_line_id']
+
+FOREIGN KEYS:
+  ['company_id', 'po_id'] -> procurement_order['company_id', 'po_id']
+  ['design_id'] -> fabric_design['design_id']
+  ['shade_id'] -> fabric_shade['shade_id']
+
+UNIQUE CONSTRAINTS:
+  ['po_id', 'line_no']
+
+================================================================================
+TABLE: procurement_order_version
+================================================================================
+
+COLUMNS:
+  po_version_id | UUID | nullable=False
+  po_id | UUID | nullable=False
+  version_no | INTEGER | nullable=False
+  payload | JSONB | nullable=False
+  approval_status | TEXT | nullable=False
+  approved_by | UUID | nullable=True
+  approved_at | TIMESTAMP | nullable=True
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['po_version_id']
+
+FOREIGN KEYS:
+  ['approved_by'] -> app_user['user_id']
+  ['po_id'] -> procurement_order['po_id']
+
+UNIQUE CONSTRAINTS:
+  ['po_id', 'version_no']
+
+================================================================================
+TABLE: receipt_challan_link
+================================================================================
+
+COLUMNS:
+  receipt_id | UUID | nullable=False
+  supplier_challan_id | UUID | nullable=False
+
+PRIMARY KEY: ['receipt_id', 'supplier_challan_id']
+
+FOREIGN KEYS:
+  ['receipt_id'] -> goods_receipt['receipt_id']
+  ['supplier_challan_id'] -> supplier_challan['supplier_challan_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: receipt_inspection
+================================================================================
+
+COLUMNS:
+  inspection_id | UUID | nullable=False
+  receipt_line_id | UUID | nullable=False
+  inspected_by | UUID | nullable=True
+  inspected_at | TIMESTAMP | nullable=False
+  result | TEXT | nullable=False
+  findings | TEXT | nullable=True
+  evidence_document_id | UUID | nullable=True
+
+PRIMARY KEY: ['inspection_id']
+
+FOREIGN KEYS:
+  ['inspected_by'] -> app_user['user_id']
+  ['receipt_line_id'] -> goods_receipt_line['receipt_line_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: recipient_route
+================================================================================
+
+COLUMNS:
+  route_id | UUID | nullable=False
+  user_id | UUID | nullable=True
+  customer_contact_id | UUID | nullable=True
+  channel | TEXT | nullable=False
+  destination | TEXT | nullable=False
+  destination_verified_at | TIMESTAMP | nullable=True
+  consent_status | TEXT | nullable=False
+  preferences | JSONB | nullable=False
+
+PRIMARY KEY: ['route_id']
+
+FOREIGN KEYS:
+  ['customer_contact_id'] -> customer_contact['contact_id']
+  ['user_id'] -> app_user['user_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: reservation_unit
+================================================================================
+
+COLUMNS:
+  reservation_id | UUID | nullable=False
+  unit_id | UUID | nullable=False
+
+PRIMARY KEY: ['reservation_id', 'unit_id']
+
+FOREIGN KEYS:
+  ['reservation_id'] -> inventory_reservation['reservation_id']
+  ['unit_id'] -> inventory_unit['unit_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: review_decision
+================================================================================
+
+COLUMNS:
+  review_id | UUID | nullable=False
+  extraction_id | UUID | nullable=False
+  reviewer_id | UUID | nullable=False
+  decision | TEXT | nullable=False
+  corrected_payload | JSONB | nullable=True
+  reason | TEXT | nullable=True
+  reviewed_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['review_id']
+
+FOREIGN KEYS:
+  ['extraction_id'] -> extraction_result['extraction_id']
+  ['reviewer_id'] -> app_user['user_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: role
+================================================================================
+
+COLUMNS:
+  role_id | UUID | nullable=False
+  role_code | VARCHAR(40) | nullable=False
+  role_name | VARCHAR(100) | nullable=False
+  description | TEXT | nullable=True
+  is_system_role | BOOLEAN | nullable=False
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['role_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+  ['role_code']
+
+================================================================================
+TABLE: role_permission
+================================================================================
+
+COLUMNS:
+  role_id | UUID | nullable=False
+  permission_id | UUID | nullable=False
+  granted_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['role_id', 'permission_id']
+
+FOREIGN KEYS:
+  ['permission_id'] -> permission['permission_id']
+  ['role_id'] -> role['role_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: sales_dispatch
+================================================================================
+
+COLUMNS:
+  dispatch_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  sales_order_id | UUID | nullable=False
+  invoice_id | UUID | nullable=True
+  status | TEXT | nullable=False
+  dispatched_at | TIMESTAMP | nullable=True
+  transporter_id | UUID | nullable=True
+  destination_snapshot | JSONB | nullable=False
+  approved_by | UUID | nullable=True
+  approved_at | TIMESTAMP | nullable=True
+
+PRIMARY KEY: ['dispatch_id']
+
+FOREIGN KEYS:
+  ['approved_by'] -> app_user['user_id']
+  ['company_id'] -> company['company_id']
+  ['invoice_id'] -> sales_invoice['invoice_id']
+  ['sales_order_id'] -> sales_order['sales_order_id']
+  ['transporter_id'] -> transporter['transporter_id']
+
+UNIQUE CONSTRAINTS:
+  ['company_id', 'dispatch_id']
+
+================================================================================
+TABLE: sales_enquiry
+================================================================================
+
+COLUMNS:
+  enquiry_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  customer_account_id | UUID | nullable=True
+  source_channel | TEXT | nullable=False
+  source_reference | TEXT | nullable=True
+  status | TEXT | nullable=False
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['enquiry_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['customer_account_id'] -> customer_company_account['customer_account_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: sales_invoice
+================================================================================
+
+COLUMNS:
+  invoice_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  sales_order_id | UUID | nullable=False
+  customer_account_id | UUID | nullable=False
+  financial_year | TEXT | nullable=False
+  invoice_number | TEXT | nullable=False
+  issue_date | DATE | nullable=True
+  status | TEXT | nullable=False
+  seller_snapshot | JSONB | nullable=False
+  customer_snapshot | JSONB | nullable=False
+  tax_snapshot | JSONB | nullable=False
+  taxable_total | NUMERIC(16, 2) | nullable=True
+  tax_total | NUMERIC(16, 2) | nullable=True
+  rounding_adjustment | NUMERIC(16, 2) | nullable=False
+  grand_total | NUMERIC(16, 2) | nullable=True
+
+PRIMARY KEY: ['invoice_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['customer_account_id'] -> customer_company_account['customer_account_id']
+  ['sales_order_id'] -> sales_order['sales_order_id']
+
+UNIQUE CONSTRAINTS:
+  ['company_id', 'financial_year', 'invoice_number']
+  ['company_id', 'invoice_id']
+
+================================================================================
+TABLE: sales_invoice_line
+================================================================================
+
+COLUMNS:
+  invoice_line_id | UUID | nullable=False
+  invoice_id | UUID | nullable=False
+  order_line_id | UUID | nullable=False
+  design_id | UUID | nullable=False
+  description_snapshot | TEXT | nullable=False
+  hsn | TEXT | nullable=True
+  billed_metres | NUMERIC(14, 3) | nullable=True
+  billed_taka_count | INTEGER | nullable=True
+  billed_roll_count | INTEGER | nullable=True
+  rate | NUMERIC(14, 4) | nullable=False
+  discount_amount | NUMERIC(16, 2) | nullable=False
+  taxable_value | NUMERIC(16, 2) | nullable=False
+  tax_components | JSONB | nullable=False
+  line_total | NUMERIC(16, 2) | nullable=False
+
+PRIMARY KEY: ['invoice_line_id']
+
+FOREIGN KEYS:
+  ['design_id'] -> fabric_design['design_id']
+  ['invoice_id'] -> sales_invoice['invoice_id']
+  ['order_line_id'] -> sales_order_line['order_line_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: sales_order
+================================================================================
+
+COLUMNS:
+  sales_order_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  customer_account_id | UUID | nullable=False
+  agent_id | UUID | nullable=True
+  status | TEXT | nullable=False
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['sales_order_id']
+
+FOREIGN KEYS:
+  ['agent_id'] -> agent['agent_id']
+  ['company_id'] -> company['company_id']
+  ['customer_account_id'] -> customer_company_account['customer_account_id']
+
+UNIQUE CONSTRAINTS:
+  ['company_id', 'sales_order_id']
+
+================================================================================
+TABLE: sales_order_line
+================================================================================
+
+COLUMNS:
+  order_line_id | UUID | nullable=False
+  order_version_id | UUID | nullable=False
+  design_id | UUID | nullable=False
+  shade_id | UUID | nullable=True
+  ordered_metres | NUMERIC(14, 3) | nullable=True
+  ordered_taka_count | INTEGER | nullable=True
+  ordered_roll_count | INTEGER | nullable=True
+  rate | NUMERIC(14, 4) | nullable=True
+  rate_unit | TEXT | nullable=False
+  description_snapshot | TEXT | nullable=False
+
+PRIMARY KEY: ['order_line_id']
+
+FOREIGN KEYS:
+  ['design_id'] -> fabric_design['design_id']
+  ['order_version_id'] -> sales_order_version['order_version_id']
+  ['shade_id'] -> fabric_shade['shade_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: sales_order_version
+================================================================================
+
+COLUMNS:
+  order_version_id | UUID | nullable=False
+  sales_order_id | UUID | nullable=False
+  version_no | INTEGER | nullable=False
+  approval_status | TEXT | nullable=False
+  approved_by | UUID | nullable=True
+  approved_at | TIMESTAMP | nullable=True
+  supersedes_version_id | UUID | nullable=True
+
+PRIMARY KEY: ['order_version_id']
+
+FOREIGN KEYS:
+  ['approved_by'] -> app_user['user_id']
+  ['sales_order_id'] -> sales_order['sales_order_id']
+  ['supersedes_version_id'] -> sales_order_version['order_version_id']
+
+UNIQUE CONSTRAINTS:
+  ['sales_order_id', 'version_no']
+
+================================================================================
+TABLE: sample_book
+================================================================================
+
+COLUMNS:
+  sample_book_id | UUID | nullable=False
+  mill_id | UUID | nullable=False
+  brand_range_id | UUID | nullable=True
+  book_reference | TEXT | nullable=True
+  ownership_type | TEXT | nullable=False
+  ordered_status | TEXT | nullable=False
+  lifecycle_status | TEXT | nullable=False
+  received_at | TIMESTAMP | nullable=True
+  notes | TEXT | nullable=True
+
+PRIMARY KEY: ['sample_book_id']
+
+FOREIGN KEYS:
+  ['brand_range_id'] -> brand_range['brand_range_id']
+  ['mill_id'] -> mill['mill_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: sample_label
+================================================================================
+
+COLUMNS:
+  sample_label_id | UUID | nullable=False
+  sample_id | UUID | nullable=False
+  label_type | TEXT | nullable=False
+  raw_value | TEXT | nullable=False
+  normalized_value | TEXT | nullable=True
+  namespace | TEXT | nullable=False
+  is_primary | BOOLEAN | nullable=False
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['sample_label_id']
+
+FOREIGN KEYS:
+  ['sample_id'] -> fabric_sample['sample_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: schema_migrations
+================================================================================
+
+COLUMNS:
+  migration_id | TEXT | nullable=False
+  description | TEXT | nullable=False
+  checksum_sha256 | CHAR(64) | nullable=False
+  applied_at | TIMESTAMP | nullable=False
+  applied_by | TEXT | nullable=False
+
+PRIMARY KEY: ['migration_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: stock_count
+================================================================================
+
+COLUMNS:
+  stock_count_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  location_id | UUID | nullable=True
+  count_date | DATE | nullable=False
+  status | TEXT | nullable=False
+  counted_by | UUID | nullable=True
+  approved_by | UUID | nullable=True
+
+PRIMARY KEY: ['stock_count_id']
+
+FOREIGN KEYS:
+  ['approved_by'] -> app_user['user_id']
+  ['company_id'] -> company['company_id']
+  ['counted_by'] -> app_user['user_id']
+  ['location_id'] -> inventory_location['location_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: stock_count_line
+================================================================================
+
+COLUMNS:
+  stock_count_line_id | UUID | nullable=False
+  stock_count_id | UUID | nullable=False
+  unit_id | UUID | nullable=True
+  design_id | UUID | nullable=False
+  observed_metres | NUMERIC(14, 3) | nullable=True
+  variance_metres | NUMERIC(14, 3) | nullable=True
+  observed_taka_count | INTEGER | nullable=True
+  observed_roll_count | INTEGER | nullable=True
+  notes | TEXT | nullable=True
+
+PRIMARY KEY: ['stock_count_line_id']
+
+FOREIGN KEYS:
+  ['design_id'] -> fabric_design['design_id']
+  ['stock_count_id'] -> stock_count['stock_count_id']
+  ['unit_id'] -> inventory_unit['unit_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: stock_movement
+================================================================================
+
+COLUMNS:
+  movement_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  unit_id | UUID | nullable=True
+  design_id | UUID | nullable=False
+  movement_type | TEXT | nullable=False
+  quantity_metres | NUMERIC(14, 3) | nullable=True
+  taka_delta | INTEGER | nullable=False
+  roll_delta | INTEGER | nullable=False
+  source_type | TEXT | nullable=False
+  source_id | UUID | nullable=False
+  idempotency_key | TEXT | nullable=False
+  occurred_at | TIMESTAMP | nullable=False
+  actor_user_id | UUID | nullable=True
+  reason | TEXT | nullable=True
+  reverses_movement_id | UUID | nullable=True
+
+PRIMARY KEY: ['movement_id']
+
+FOREIGN KEYS:
+  ['actor_user_id'] -> app_user['user_id']
+  ['company_id'] -> company['company_id']
+  ['design_id'] -> fabric_design['design_id']
+  ['reverses_movement_id'] -> stock_movement['movement_id']
+  ['unit_id'] -> inventory_unit['unit_id']
+
+UNIQUE CONSTRAINTS:
+  ['idempotency_key']
+
+================================================================================
+TABLE: supplier
+================================================================================
+
+COLUMNS:
+  supplier_id | UUID | nullable=False
+  supplier_code | TEXT | nullable=False
+  supplier_name | TEXT | nullable=False
+  supplier_type | TEXT | nullable=False
+  primary_phone | TEXT | nullable=False
+  alternate_phone | TEXT | nullable=False
+  email | TEXT | nullable=False
+  gstin | TEXT | nullable=False
+  address_line_1 | TEXT | nullable=False
+  address_line_2 | TEXT | nullable=True
+  city | TEXT | nullable=False
+  state_code | TEXT | nullable=True
+  pin_code | TEXT | nullable=True
+  credit_days | INTEGER | nullable=False
+  status | TEXT | nullable=False
+  created_at | TIMESTAMP | nullable=False
+
+PRIMARY KEY: ['supplier_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+  ['supplier_code']
+
+================================================================================
+TABLE: supplier_challan
+================================================================================
+
+COLUMNS:
+  supplier_challan_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  po_id | UUID | nullable=False
+  supplier_id | UUID | nullable=False
+  challan_number | TEXT | nullable=False
+  challan_date | DATE | nullable=True
+  source_document_id | UUID | nullable=True
+  raw_payload | JSONB | nullable=False
+
+PRIMARY KEY: ['supplier_challan_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['po_id'] -> procurement_order['po_id']
+  ['supplier_id'] -> supplier['supplier_id']
+
+UNIQUE CONSTRAINTS:
+  ['supplier_id', 'challan_number']
+
+================================================================================
+TABLE: supplier_challan_line
+================================================================================
+
+COLUMNS:
+  supplier_challan_line_id | UUID | nullable=False
+  supplier_challan_id | UUID | nullable=False
+  po_line_id | UUID | nullable=False
+  declared_metres | NUMERIC(14, 3) | nullable=True
+  declared_taka_count | INTEGER | nullable=True
+  raw_description | TEXT | nullable=True
+
+PRIMARY KEY: ['supplier_challan_line_id']
+
+FOREIGN KEYS:
+  ['po_line_id'] -> procurement_order_line['po_line_id']
+  ['supplier_challan_id'] -> supplier_challan['supplier_challan_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: supplier_confirmation
+================================================================================
+
+COLUMNS:
+  confirmation_id | UUID | nullable=False
+  po_id | UUID | nullable=False
+  email_message_id | TEXT | nullable=True
+  email_thread_id | TEXT | nullable=True
+  confirmed_at | TIMESTAMP | nullable=True
+  promised_delivery_date | DATE | nullable=True
+  source_document_id | UUID | nullable=True
+  raw_payload | JSONB | nullable=False
+  reviewed_by | UUID | nullable=True
+  reviewed_at | TIMESTAMP | nullable=True
+  status | TEXT | nullable=False
+
+PRIMARY KEY: ['confirmation_id']
+
+FOREIGN KEYS:
+  ['po_id'] -> procurement_order['po_id']
+  ['reviewed_by'] -> app_user['user_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: supplier_confirmation_line
+================================================================================
+
+COLUMNS:
+  confirmation_line_id | UUID | nullable=False
+  confirmation_id | UUID | nullable=False
+  po_line_id | UUID | nullable=False
+  confirmed_metres | NUMERIC(14, 3) | nullable=True
+  confirmed_taka_count | INTEGER | nullable=True
+  raw_description | TEXT | nullable=True
+
+PRIMARY KEY: ['confirmation_line_id']
+
+FOREIGN KEYS:
+  ['confirmation_id'] -> supplier_confirmation['confirmation_id']
+  ['po_line_id'] -> procurement_order_line['po_line_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: supplier_invoice
+================================================================================
+
+COLUMNS:
+  supplier_invoice_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  po_id | UUID | nullable=False
+  supplier_id | UUID | nullable=False
+  invoice_number | TEXT | nullable=False
+  invoice_date | DATE | nullable=False
+  currency_code | CHAR(3) | nullable=False
+  taxable_total | NUMERIC(16, 2) | nullable=True
+  tax_total | NUMERIC(16, 2) | nullable=True
+  grand_total | NUMERIC(16, 2) | nullable=True
+  raw_payload | JSONB | nullable=False
+  review_status | TEXT | nullable=False
+
+PRIMARY KEY: ['supplier_invoice_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['po_id'] -> procurement_order['po_id']
+  ['supplier_id'] -> supplier['supplier_id']
+
+UNIQUE CONSTRAINTS:
+  ['company_id', 'supplier_invoice_id']
+  ['supplier_id', 'invoice_number']
+
+================================================================================
+TABLE: supplier_invoice_line
+================================================================================
+
+COLUMNS:
+  supplier_invoice_line_id | UUID | nullable=False
+  supplier_invoice_id | UUID | nullable=False
+  po_line_id | UUID | nullable=False
+  description | TEXT | nullable=False
+  hsn | TEXT | nullable=True
+  metres | NUMERIC(14, 3) | nullable=True
+  taka_count | INTEGER | nullable=True
+  rate | NUMERIC(14, 4) | nullable=True
+  taxable_value | NUMERIC(16, 2) | nullable=True
+  tax_value | NUMERIC(16, 2) | nullable=True
+  raw_payload | JSONB | nullable=False
+
+PRIMARY KEY: ['supplier_invoice_line_id']
+
+FOREIGN KEYS:
+  ['po_line_id'] -> procurement_order_line['po_line_id']
+  ['supplier_invoice_id'] -> supplier_invoice['supplier_invoice_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: transporter
+================================================================================
+
+COLUMNS:
+  transporter_id | UUID | nullable=False
+  name | TEXT | nullable=False
+  phone | TEXT | nullable=True
+  status | TEXT | nullable=False
+
+PRIMARY KEY: ['transporter_id']
+
+FOREIGN KEYS:
+
+UNIQUE CONSTRAINTS:
+  ['name']
+
+================================================================================
+TABLE: user_company_access
+================================================================================
+
+COLUMNS:
+  user_company_access_id | UUID | nullable=False
+  user_id | UUID | nullable=False
+  company_id | UUID | nullable=False
+  access_status | VARCHAR(20) | nullable=False
+  granted_by | UUID | nullable=True
+  granted_at | TIMESTAMP | nullable=False
+  revoked_by | UUID | nullable=True
+  revoked_at | TIMESTAMP | nullable=True
+  reason | TEXT | nullable=True
+
+PRIMARY KEY: ['user_company_access_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['granted_by'] -> app_user['user_id']
+  ['revoked_by'] -> app_user['user_id']
+  ['user_id'] -> app_user['user_id']
+
+UNIQUE CONSTRAINTS:
+
+================================================================================
+TABLE: user_role
+================================================================================
+
+COLUMNS:
+  user_role_id | UUID | nullable=False
+  user_id | UUID | nullable=False
+  role_id | UUID | nullable=False
+  company_id | UUID | nullable=True
+  granted_by | UUID | nullable=True
+  granted_at | TIMESTAMP | nullable=False
+  revoked_by | UUID | nullable=True
+  revoked_at | TIMESTAMP | nullable=True
+  reason | TEXT | nullable=True
+
+PRIMARY KEY: ['user_role_id']
+
+FOREIGN KEYS:
+  ['company_id'] -> company['company_id']
+  ['granted_by'] -> app_user['user_id']
+  ['revoked_by'] -> app_user['user_id']
+  ['role_id'] -> role['role_id']
+  ['user_id'] -> app_user['user_id']
+
+UNIQUE CONSTRAINTS:
