@@ -1,9 +1,9 @@
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import text
 
 from app.domain.business_rules import (
@@ -12,6 +12,7 @@ from app.domain.business_rules import (
     invoice_prefix,
     round_up,
 )
+from app.domain.business_rules import invoice_number as format_invoice_number
 from app.domain.inventory import unit_metres
 from app.domain.procurement import (
     discrepancy_flags,
@@ -38,6 +39,38 @@ def _row(row):
         elif isinstance(value, Decimal):
             result[key] = str(value)
     return result
+
+
+def _simple_pdf(lines):
+    escaped = []
+    for line in lines[:50]:
+        text_value = str(line).encode("latin-1", "replace").decode("latin-1")
+        text_value = text_value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        escaped.append(f"({text_value[:150]}) Tj T*")
+    stream = "BT /F1 10 Tf 48 790 Td 14 TL " + " ".join(escaped) + " ET"
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+        "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        f"<< /Length {len(stream.encode('latin-1'))} >>\nstream\n{stream}\nendstream",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for index, obj in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf.extend(f"{index} 0 obj\n{obj}\nendobj\n".encode("latin-1"))
+    xref_offset = len(pdf)
+    pdf.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode("ascii"))
+    for offset in offsets[1:]:
+        pdf.extend(f"{offset:010d} 00000 n \n".encode("ascii"))
+    pdf.extend(
+        f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF".encode(
+            "ascii"
+        )
+    )
+    return bytes(pdf)
 
 
 def _reserve_sales_order_stock(connection, context, order_id, version_id, reservation_id):
@@ -1645,7 +1678,7 @@ def list_sales_invoices():
             text(
                 """
             SELECT invoice_id, company_id, sales_order_id, customer_account_id,
-                   financial_year, invoice_number, issue_date, status,
+                   financial_year, invoice_number, issue_date, due_date, status,
                    taxable_total, tax_total, rounding_adjustment, grand_total
             FROM public.sales_invoice
             WHERE company_id = :company_id
@@ -1659,17 +1692,97 @@ def list_sales_invoices():
     return jsonify([_row(row) for row in rows])
 
 
+@operations_bp.get("/sales/invoices/<uuid:invoice_id>/pdf")
+@require_internal_company(permission=("billing", "read"))
+def download_invoice_pdf(invoice_id):
+    connection = get_db_connection()
+    context = get_security_context()
+    invoice = (
+        connection.execute(
+            text("""
+            SELECT invoice_number, issue_date, due_date, grand_total, customer_snapshot
+            FROM public.sales_invoice
+            WHERE invoice_id=:id AND company_id=:company_id
+        """),
+            {"id": invoice_id, "company_id": context.company_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if invoice is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Invoice not found"}), 404
+    lines = connection.execute(
+        text("""
+            SELECT description_snapshot, billed_metres, rate, line_total
+            FROM public.sales_invoice_line WHERE invoice_id=:id ORDER BY invoice_line_id
+        """),
+        {"id": invoice_id},
+    ).mappings()
+    labels = [
+        "LoomStack Invoice",
+        f"Invoice: {invoice['invoice_number']}",
+        f"Issue date: {invoice['issue_date']}",
+        f"Due date: {invoice['due_date'] or '30 days from issue'}",
+        f"Customer: {invoice['customer_snapshot']}",
+        "Items:",
+    ]
+    labels.extend(
+        f"{line['description_snapshot'] or 'Fabric'} | {line['billed_metres'] or 0} m | "
+        f"Rate {line['rate']} | Total {line['line_total']}"
+        for line in lines
+    )
+    labels.append(f"Grand total: {invoice['grand_total']}")
+    return Response(
+        _simple_pdf(labels),
+        mimetype="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename={invoice['invoice_number']}.pdf"},
+    )
+
+
 @operations_bp.post("/sales/invoices")
 @require_internal_company(permission=("billing", "write"))
 def issue_invoice():
     payload = request.get_json(silent=True) or {}
     order_id = payload.get("sales_order_id")
     issue_date_value = payload.get("issue_date")
-    issue_date = date.fromisoformat(issue_date_value) if issue_date_value else date.today()
+    try:
+        issue_date = date.fromisoformat(issue_date_value) if issue_date_value else date.today()
+    except (TypeError, ValueError):
+        return jsonify(
+            error={"code": "VALIDATION_ERROR", "message": "issue_date must be an ISO date"}
+        ), 400
     if not order_id:
         return jsonify(
             error={"code": "VALIDATION_ERROR", "message": "sales_order_id is required"}
         ), 400
+    try:
+        gst_rate = Decimal(str(payload["gst_rate_percent"]))
+        if not gst_rate.is_finite() or gst_rate < 0:
+            raise ValueError
+    except (KeyError, ValueError, TypeError):
+        return jsonify(
+            error={
+                "code": "TAX_POLICY_REQUIRED",
+                "message": "Supply a non-negative GST rate explicitly; no tax rate is assumed.",
+            }
+        ), 409
+    if not payload.get("tax_policy_confirmed") or not str(payload.get("hsn") or "").strip():
+        return jsonify(
+            error={
+                "code": "TAX_POLICY_REQUIRED",
+                "message": "Confirm tax policy and supply the verified HSN before invoicing.",
+            }
+        ), 409
+    if (
+        not str(payload.get("seller_state_code") or "").strip()
+        or not str(payload.get("place_of_supply_state_code") or "").strip()
+    ):
+        return jsonify(
+            error={
+                "code": "TAX_POLICY_REQUIRED",
+                "message": "Seller and place of supply state codes are required for GST split.",
+            }
+        ), 409
     discounts = payload.get("discounts")
     if discounts and payload.get("discount_confirmed") is not True:
         return jsonify(
@@ -1681,13 +1794,56 @@ def issue_invoice():
 
     connection = get_db_connection()
     context = get_security_context()
+    claim = claim_business_event(
+        connection,
+        company_id=context.company_id,
+        event_type="SALES_INVOICE_ISSUED",
+        source_type="SALES_ORDER",
+        payload=payload,
+    )
+    if claim.missing_key:
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    if claim.conflict:
+        return jsonify(
+            error={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Key was already used for a different operation",
+            }
+        ), 409
+    if claim.replay:
+        replay = (
+            connection.execute(
+                text(
+                    "SELECT invoice_id, invoice_number, financial_year, grand_total "
+                    "FROM public.sales_invoice WHERE invoice_id=:id AND company_id=:company_id"
+                ),
+                {"id": claim.source_id, "company_id": context.company_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if replay is None:
+            return jsonify(
+                error={
+                    "code": "IDEMPOTENCY_RECORD_MISSING",
+                    "message": "Invoice replay target is missing",
+                }
+            ), 409
+        return jsonify(_row(replay))
     order = (
         connection.execute(
             text(
                 """
-            SELECT sales_order_id, customer_account_id, status
-            FROM public.sales_order
-            WHERE sales_order_id = :order_id AND company_id = :company_id
+            SELECT so.sales_order_id, so.customer_account_id, so.status,
+                   cca.credit_days
+            FROM public.sales_order so
+            JOIN public.customer_company_account cca
+              ON cca.customer_account_id=so.customer_account_id
+             AND cca.company_id=so.company_id
+            WHERE so.sales_order_id = :order_id AND so.company_id = :company_id
+            FOR UPDATE OF so
             """
             ),
             {"order_id": order_id, "company_id": context.company_id},
@@ -1702,6 +1858,20 @@ def issue_invoice():
             error={
                 "code": "NOT_APPROVED",
                 "message": "Sales order must be approved before invoicing",
+            }
+        ), 409
+    existing_invoice = connection.execute(
+        text(
+            "SELECT invoice_id FROM public.sales_invoice "
+            "WHERE sales_order_id=:order_id AND company_id=:company_id"
+        ),
+        {"order_id": order_id, "company_id": context.company_id},
+    ).scalar_one_or_none()
+    if existing_invoice is not None:
+        return jsonify(
+            error={
+                "code": "ORDER_ALREADY_INVOICED",
+                "message": "This order already has an invoice.",
             }
         ), 409
 
@@ -1722,27 +1892,19 @@ def issue_invoice():
         text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
         {"key": f"{context.company_id}:{fy}"},
     )
-    last = connection.execute(
+    sequence_count = connection.execute(
         text(
             """
-            SELECT invoice_number
+            SELECT COUNT(*)
             FROM public.sales_invoice
             WHERE company_id = :company_id AND financial_year = :fy
-            ORDER BY invoice_number DESC
-            LIMIT 1
             """
         ),
         {"company_id": context.company_id, "fy": fy},
-    ).scalar_one_or_none()
-    next_number = 1
-    if last:
-        try:
-            next_number = int(last.rsplit("-", 1)[-1]) + 1
-        except (ValueError, IndexError):
-            next_number = 1
-    invoice_number = f"{prefix}-{next_number:06d}"
+    ).scalar_one()
+    invoice_number = format_invoice_number(fy, prefix, int(sequence_count) + 1)
 
-    invoice_id = uuid4()
+    invoice_id = claim.source_id
     taxable_total = Decimal("0")
     tax_total = Decimal("0")
     version_id = connection.execute(
@@ -1769,17 +1931,32 @@ def issue_invoice():
         {"version_id": version_id},
     ).mappings()
     line_rows = list(lines)
+    allowed_line_ids = {str(line["order_line_id"]) for line in line_rows}
+    if not isinstance(discounts, (dict, type(None))):
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "discounts must map order line IDs to amounts",
+            }
+        ), 400
+    if any(str(key) not in allowed_line_ids for key in (discounts or {})):
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "Discount refers to an order line outside this order",
+            }
+        ), 400
     connection.execute(
         text(
             """
             INSERT INTO public.sales_invoice
               (invoice_id, company_id, sales_order_id, customer_account_id,
-               financial_year, invoice_number, issue_date, status,
+               financial_year, invoice_number, issue_date, due_date, status,
                seller_snapshot, customer_snapshot, tax_snapshot,
                taxable_total, tax_total, rounding_adjustment, grand_total)
             VALUES
               (:invoice_id, :company_id, :order_id, :customer_account_id,
-               :fy, :invoice_number, :issue_date, 'ISSUED',
+               :fy, :invoice_number, :issue_date, :due_date, 'ISSUED',
                CAST(:seller AS JSONB), CAST(:customer AS JSONB), CAST(:tax AS JSONB),
                :taxable_total, :tax_total, :rounding, :grand_total)
             """
@@ -1792,9 +1969,21 @@ def issue_invoice():
             "fy": fy,
             "invoice_number": invoice_number,
             "issue_date": issue_date,
+            "due_date": issue_date
+            + timedelta(days=order["credit_days"] if order["credit_days"] is not None else 30),
             "seller": "{}",
             "customer": "{}",
-            "tax": "{}",
+            "tax": json.dumps(
+                {
+                    "gst_rate_percent": str(gst_rate),
+                    "seller_state_code": str(payload["seller_state_code"]).strip(),
+                    "place_of_supply_state_code": str(
+                        payload["place_of_supply_state_code"]
+                    ).strip(),
+                    "hsn": str(payload["hsn"]).strip(),
+                    "policy_confirmed": True,
+                }
+            ),
             "taxable_total": Decimal("0"),
             "tax_total": Decimal("0"),
             "rounding": Decimal("0"),
@@ -1812,11 +2001,22 @@ def issue_invoice():
             )
         )
         rate = Decimal(str(line["rate"] or 0))
-        discount = Decimal(str(discount_map.get(str(line["order_line_id"]), 0)))
-        taxable = round_up(quantity * rate - discount)
+        try:
+            discount = Decimal(str(discount_map.get(str(line["order_line_id"]), 0)))
+            gross = quantity * rate
+            if not discount.is_finite() or discount < 0 or discount > gross:
+                raise ValueError
+        except (ValueError, TypeError):
+            return jsonify(
+                error={
+                    "code": "VALIDATION_ERROR",
+                    "message": "Each line discount must be between zero and the line amount",
+                }
+            ), 400
+        taxable = round_up(gross - discount)
         tax_components = gst_tax_split(
             taxable,
-            payload.get("gst_rate_percent", "0"),
+            gst_rate,
             str(payload.get("seller_state_code", "")),
             str(payload.get("place_of_supply_state_code", "")),
         )
@@ -1863,7 +2063,7 @@ def issue_invoice():
             },
         )
     raw_grand = taxable_total + tax_total
-    grand_total = round_up(raw_grand)
+    grand_total = round_up(raw_grand, 0)
     rounding = grand_total - raw_grand
     connection.execute(
         text(

@@ -6,6 +6,7 @@ from flask import Blueprint, jsonify, request
 from sqlalchemy import text
 
 from app.domain.business_rules import financial_year, round_up
+from app.security.idempotency import claim_business_event
 from app.security.tenant_context import (
     get_db_connection,
     get_security_context,
@@ -141,7 +142,14 @@ def verify_receipt(receipt_id):
 def create_payment():
     payload = request.get_json(silent=True) or {}
     customer_account_id = payload.get("customer_account_id")
-    amount = Decimal(str(payload.get("amount", "0")))
+    try:
+        amount = Decimal(str(payload.get("amount", "0")))
+        if not amount.is_finite():
+            raise ValueError
+    except (ValueError, TypeError):
+        return jsonify(
+            error={"code": "VALIDATION_ERROR", "message": "amount must be a finite number"}
+        ), 400
     allocations = payload.get("allocations", [])
     if not customer_account_id or amount <= 0:
         return jsonify(
@@ -172,9 +180,64 @@ def create_payment():
     if account is None:
         return jsonify(error={"code": "NOT_FOUND", "message": "Customer account not found"}), 404
 
+    claim = claim_business_event(
+        connection,
+        company_id=context.company_id,
+        event_type="CUSTOMER_PAYMENT_RECORDED",
+        source_type="PAYMENT_RECEIPT",
+        payload=payload,
+    )
+    if claim.missing_key:
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    if claim.conflict:
+        return jsonify(
+            error={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Key was already used for a different operation",
+            }
+        ), 409
+    if claim.replay:
+        receipt = (
+            connection.execute(
+                text(
+                    "SELECT payment_receipt_id, amount FROM public.payment_receipt "
+                    "WHERE payment_receipt_id=:id AND company_id=:company_id"
+                ),
+                {"id": claim.source_id, "company_id": context.company_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if receipt is None:
+            return jsonify(
+                error={
+                    "code": "IDEMPOTENCY_RECORD_MISSING",
+                    "message": "Payment replay target is missing",
+                }
+            ), 409
+        return jsonify(
+            {
+                "payment_receipt_id": str(receipt["payment_receipt_id"]),
+                "amount": str(receipt["amount"]),
+                "duplicate": True,
+            }
+        )
+
     allocated_total = Decimal("0")
     for allocation in allocations:
-        allocation_amount = Decimal(str(allocation.get("amount", "0")))
+        try:
+            allocation_amount = Decimal(str(allocation.get("amount", "0")))
+            if not allocation_amount.is_finite():
+                raise ValueError
+        except (ValueError, TypeError, AttributeError):
+            return jsonify(
+                error={
+                    "code": "VALIDATION_ERROR",
+                    "message": "Allocation amounts must be finite numbers",
+                }
+            ), 400
         if allocation_amount <= 0:
             return jsonify(
                 error={"code": "VALIDATION_ERROR", "message": "Allocation amounts must be positive"}
@@ -185,7 +248,7 @@ def create_payment():
             error={"code": "OVER_ALLOCATION", "message": "Allocations exceed receipt amount"}
         ), 409
 
-    receipt_id = uuid4()
+    receipt_id = claim.source_id
     now = datetime.now(UTC)
     connection.execute(
         text(
@@ -220,6 +283,7 @@ def create_payment():
                 WHERE invoice_id = :invoice_id
                   AND company_id = :company_id
                   AND customer_account_id = :customer_account_id
+                FOR UPDATE
                 """
                 ),
                 {
