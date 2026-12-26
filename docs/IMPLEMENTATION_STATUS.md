@@ -31,6 +31,8 @@
 - Company chart-of-accounts API and web workflow.
 - Posted journal reversal with idempotent replay protection.
 - Trial-balance API and web reporting.
+- Manual journals, credit/debit-note posting, journal reversal audit, profit-and-loss,
+  balance-sheet, cash-flow, financial-period controls, general ledger and CSV export.
 - Real OCR extraction adapters: local Tesseract for images, digital-PDF text extraction,
   and Google Vision adapter support with external credentials.
 - OCR fields include mill/design/quality/shade/grade/quantity/metres/rate/discount/HSN/GST

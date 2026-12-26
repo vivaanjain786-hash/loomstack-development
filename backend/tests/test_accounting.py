@@ -3,7 +3,12 @@ from uuid import uuid4
 
 import pytest
 
-from app.domain.accounting import AccountingEngine, JournalLine, sales_invoice_journal
+from app.domain.accounting import (
+    AccountingEngine,
+    JournalLine,
+    credit_debit_note_journal,
+    sales_invoice_journal,
+)
 
 ACCOUNT_MAPPING = {
     "receivables": "test-ar",
@@ -86,3 +91,19 @@ def test_invoice_journal_rejects_missing_company_account_mapping():
             rounding=Decimal("0"),
             account_mapping={},
         )
+
+
+def test_credit_and_debit_note_journals_balance():
+    mapping = {"revenue": "test-sales", "receivables": "test-ar"}
+    company_id = uuid4()
+    for note_type in ("CREDIT", "DEBIT"):
+        journal = credit_debit_note_journal(
+            company_id=company_id,
+            note_id=uuid4(),
+            note_type=note_type,
+            amount=Decimal("250"),
+            account_mapping=mapping,
+        )
+        assert journal.validate() is None
+        assert journal.debit_total == Decimal("250")
+        assert journal.credit_total == Decimal("250")

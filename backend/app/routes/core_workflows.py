@@ -5,7 +5,10 @@ from uuid import uuid4
 from flask import Blueprint, jsonify, request
 from sqlalchemy import text
 
-from app.domain.accounting_repository import post_customer_payment
+from app.domain.accounting_repository import (
+    post_credit_debit_note,
+    post_customer_payment,
+)
 from app.domain.business_rules import financial_year, round_up
 from app.domain.dispatch import delivery_status_error, dispatch_quantity_error
 from app.security.idempotency import claim_business_event
@@ -1674,4 +1677,11 @@ def approve_credit_debit_note(note_id):
             "company_id": context.company_id,
         },
     )
-    return jsonify({"note_id": str(note_id), "status": "APPROVED"})
+    accounting_status = post_credit_debit_note(connection, context.company_id, note_id)
+    return jsonify(
+        {
+            "note_id": str(note_id),
+            "status": "APPROVED",
+            "accounting_status": accounting_status,
+        }
+    )

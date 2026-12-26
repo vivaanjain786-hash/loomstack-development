@@ -183,3 +183,38 @@ def post_customer_payment(connection: Connection, company_id: UUID, receipt_id: 
             ("unapplied_receipts", Decimal("0"), amount - allocated_amount),
         ],
     )
+
+
+def post_credit_debit_note(connection: Connection, company_id: UUID, note_id: UUID):
+    note = (
+        connection.execute(
+            text("""
+            SELECT note_type, amount
+            FROM public.credit_debit_note
+            WHERE note_id=:id AND company_id=:company_id AND status='APPROVED'
+        """),
+            {"id": note_id, "company_id": company_id},
+        )
+        .mappings()
+        .one()
+    )
+    amount = Decimal(str(note["amount"]))
+    if note["note_type"] == "CREDIT":
+        lines = [
+            ("revenue", amount, Decimal("0")),
+            ("receivables", Decimal("0"), amount),
+        ]
+    else:
+        lines = [
+            ("receivables", amount, Decimal("0")),
+            ("revenue", Decimal("0"), amount),
+        ]
+    event_type = f"{note['note_type']}_NOTE"
+    return _post(
+        connection,
+        company_id,
+        "CREDIT_DEBIT_NOTE",
+        note_id,
+        event_type,
+        lines,
+    )

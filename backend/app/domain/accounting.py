@@ -103,3 +103,37 @@ def sales_invoice_journal(
         idempotency_key=f"sales_invoice:{invoice_id}",
         lines=lines,
     )
+
+
+def credit_debit_note_journal(
+    *,
+    company_id: UUID,
+    note_id: UUID,
+    note_type: str,
+    amount: Decimal,
+    account_mapping: Mapping[str, str],
+) -> BalancedJournal:
+    if amount <= 0:
+        raise ValueError("Credit/debit note amount must be positive.")
+    if note_type not in {"CREDIT", "DEBIT"}:
+        raise ValueError("Note type must be CREDIT or DEBIT.")
+    roles = {"revenue", "receivables"}
+    if any(not str(account_mapping.get(role, "")).strip() for role in roles):
+        raise ValueError("An approved account mapping is required for credit/debit notes.")
+    if note_type == "CREDIT":
+        lines = [
+            JournalLine(account_mapping["revenue"], debit=amount),
+            JournalLine(account_mapping["receivables"], credit=amount),
+        ]
+    else:
+        lines = [
+            JournalLine(account_mapping["receivables"], debit=amount),
+            JournalLine(account_mapping["revenue"], credit=amount),
+        ]
+    return AccountingEngine().post(
+        company_id=company_id,
+        source_type="CREDIT_DEBIT_NOTE",
+        source_id=note_id,
+        idempotency_key=f"credit_debit_note:{note_id}",
+        lines=lines,
+    )
