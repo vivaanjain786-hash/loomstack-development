@@ -1,0 +1,830 @@
+import json
+import re
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+from flask import Blueprint, jsonify, request
+from sqlalchemy import text
+
+from app.domain.integrations import parse_mill_document
+from app.extensions import get_engine
+from app.security.tenant_context import (
+    get_db_connection,
+    get_security_context,
+    require_internal_company,
+)
+
+integrations_bp = Blueprint("integrations", __name__)
+
+
+def _object_store():
+    from flask import current_app
+
+    config = current_app.config
+    if not config.get("OBJECT_STORAGE_BUCKET"):
+        return None
+    try:
+        import boto3
+        from botocore.config import Config as BotoConfig
+    except ImportError:
+        return None
+    return boto3.client(
+        "s3",
+        endpoint_url=config.get("OBJECT_STORAGE_ENDPOINT") or None,
+        region_name=config.get("OBJECT_STORAGE_REGION", "auto"),
+        aws_access_key_id=config.get("OBJECT_STORAGE_ACCESS_KEY") or None,
+        aws_secret_access_key=config.get("OBJECT_STORAGE_SECRET_KEY") or None,
+        config=BotoConfig(signature_version="s3v4"),
+    )
+
+
+@integrations_bp.post("/documents/upload-url")
+@require_internal_company(permission=("integrations", "write"))
+def create_document_upload_url():
+    payload = request.get_json(silent=True) or {}
+    mime_type = str(payload.get("mime_type", "")).lower().strip()
+    checksum = str(payload.get("checksum_sha256", "")).lower().strip()
+    filename = str(payload.get("original_filename", "document")).strip()
+    byte_size = payload.get("byte_size")
+    if mime_type not in {"image/jpeg", "image/png", "image/webp", "application/pdf"}:
+        return jsonify(
+            error={"code": "VALIDATION_ERROR", "message": "Unsupported document type"}
+        ), 400
+    if not isinstance(byte_size, int) or not 0 < byte_size <= 25 * 1024 * 1024:
+        return jsonify(
+            error={"code": "VALIDATION_ERROR", "message": "byte_size must be between 1 and 25 MiB"}
+        ), 400
+    if not re.fullmatch(r"[0-9a-f]{64}", checksum):
+        return jsonify(
+            error={"code": "VALIDATION_ERROR", "message": "A SHA-256 checksum is required"}
+        ), 400
+    store = _object_store()
+    if store is None:
+        return jsonify(
+            error={"code": "STORAGE_UNAVAILABLE", "message": "Object storage is not configured"}
+        ), 503
+    from flask import current_app
+
+    context = get_security_context()
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", filename)[:120] or "document"
+    request_key = request.headers.get("Idempotency-Key", "")
+    try:
+        stable_id = str(UUID(request_key)) if request_key else str(uuid4())
+    except ValueError:
+        return jsonify(
+            error={"code": "VALIDATION_ERROR", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    key = f"companies/{context.company_id}/documents/{stable_id}-{safe_name}"
+    params = {
+        "Bucket": current_app.config["OBJECT_STORAGE_BUCKET"],
+        "Key": key,
+        "ContentType": mime_type,
+        "Metadata": {"sha256": checksum, "company-id": str(context.company_id)},
+    }
+    url = store.generate_presigned_url(
+        "put_object",
+        Params=params,
+        ExpiresIn=current_app.config.get("OBJECT_STORAGE_PRESIGN_SECONDS", 900),
+    )
+    return jsonify(
+        {
+            "storage_key": key,
+            "upload_url": url,
+            "method": "PUT",
+            "headers": {
+                "Content-Type": mime_type,
+                "x-amz-meta-sha256": checksum,
+                "x-amz-meta-company-id": str(context.company_id),
+            },
+            "expires_in": current_app.config.get("OBJECT_STORAGE_PRESIGN_SECONDS", 900),
+        }
+    ), 201
+
+
+@integrations_bp.post("/documents/confirm-upload")
+@require_internal_company(permission=("integrations", "write"))
+def confirm_document_upload():
+    payload = request.get_json(silent=True) or {}
+    key = str(payload.get("storage_key", "")).strip()
+    checksum = str(payload.get("checksum_sha256", "")).lower().strip()
+    mime_type = str(payload.get("mime_type", "")).lower().strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", checksum) or not key or not mime_type:
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "storage_key, checksum_sha256 and mime_type are required",
+            }
+        ), 400
+    context = get_security_context()
+    if not key.startswith(f"companies/{context.company_id}/documents/"):
+        return jsonify(
+            error={"code": "FORBIDDEN", "message": "Document key is outside the active company"}
+        ), 403
+    store = _object_store()
+    if store is None:
+        return jsonify(
+            error={"code": "STORAGE_UNAVAILABLE", "message": "Object storage is not configured"}
+        ), 503
+    from flask import current_app
+
+    bucket = current_app.config["OBJECT_STORAGE_BUCKET"]
+    head = store.head_object(Bucket=bucket, Key=key)
+    metadata = head.get("Metadata", {})
+    if metadata.get("sha256") != checksum or metadata.get("company-id") != str(context.company_id):
+        return jsonify(
+            error={
+                "code": "DOCUMENT_CHECKSUM_MISMATCH",
+                "message": "Uploaded content metadata does not match",
+            }
+        ), 409
+    if head.get("ContentType") != mime_type or int(head.get("ContentLength", 0)) > 25 * 1024 * 1024:
+        return jsonify(
+            error={
+                "code": "DOCUMENT_METADATA_MISMATCH",
+                "message": "Uploaded document metadata is invalid",
+            }
+        ), 409
+    connection = get_db_connection()
+    existing = (
+        connection.execute(
+            text(
+                "SELECT document_id, checksum_sha256 FROM public.document_asset "
+                "WHERE storage_key = :key"
+            ),
+            {"key": key},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if existing is not None:
+        if existing["checksum_sha256"].strip() != checksum:
+            return jsonify(
+                error={
+                    "code": "IDEMPOTENCY_CONFLICT",
+                    "message": "Upload key already stores different content",
+                }
+            ), 409
+        return jsonify(
+            {"document_id": str(existing["document_id"]), "storage_key": key, "status": "STORED"}
+        )
+    document_id = uuid4()
+    connection.execute(
+        text("""
+        INSERT INTO public.document_asset
+          (document_id, storage_key, checksum_sha256, mime_type, byte_size,
+           uploaded_at, retention_status, original_filename)
+        VALUES (:document_id, :storage_key, :checksum, :mime_type, :byte_size,
+                :uploaded_at, 'ACTIVE', :filename)
+        """),
+        {
+            "document_id": document_id,
+            "storage_key": key,
+            "checksum": checksum,
+            "mime_type": mime_type,
+            "byte_size": head["ContentLength"],
+            "uploaded_at": datetime.now(UTC),
+            "filename": payload.get("original_filename"),
+        },
+    )
+    return jsonify({"document_id": str(document_id), "storage_key": key, "status": "STORED"}), 201
+
+
+@integrations_bp.get("/documents/<uuid:document_id>/download-url")
+@require_internal_company(permission=("integrations", "read"))
+def create_document_download_url(document_id):
+    connection = get_db_connection()
+    key = connection.execute(
+        text("SELECT storage_key FROM public.document_asset WHERE document_id=:id"),
+        {"id": document_id},
+    ).scalar_one_or_none()
+    if key is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Document not found"}), 404
+    store = _object_store()
+    if store is None:
+        return jsonify(
+            error={"code": "STORAGE_UNAVAILABLE", "message": "Object storage is not configured"}
+        ), 503
+    from flask import current_app
+
+    context = get_security_context()
+    if not key.startswith(f"companies/{context.company_id}/documents/"):
+        return jsonify(error={"code": "NOT_FOUND", "message": "Document not found"}), 404
+    url = store.generate_presigned_url(
+        "get_object",
+        Params={"Bucket": current_app.config["OBJECT_STORAGE_BUCKET"], "Key": key},
+        ExpiresIn=current_app.config.get("OBJECT_STORAGE_PRESIGN_SECONDS", 900),
+    )
+    return jsonify(
+        {
+            "download_url": url,
+            "expires_in": current_app.config.get("OBJECT_STORAGE_PRESIGN_SECONDS", 900),
+        }
+    )
+
+
+@integrations_bp.post("/ocr/jobs")
+@require_internal_company(permission=("integrations", "write"))
+def create_ocr_job():
+    payload = request.get_json(silent=True) or {}
+    mill_name = str(payload.get("mill_name", "")).strip()
+    storage_key = str(payload.get("storage_key", "")).strip()
+    checksum = str(payload.get("checksum_sha256", "")).strip()
+    mime_type = str(payload.get("mime_type", "")).strip()
+    if not mill_name or mill_name not in {"Valiant", "Jtex", "Cadini", "Raymond", "Grado"}:
+        return jsonify(
+            error={"code": "VALIDATION_ERROR", "message": "Canonical mill_name is required"}
+        ), 400
+    if not storage_key or len(checksum) != 64 or not mime_type:
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "storage_key, 64-character checksum_sha256 and mime_type are required",
+            }
+        ), 400
+
+    connection = get_db_connection()
+    context = get_security_context()
+    if not storage_key.startswith(f"companies/{context.company_id}/documents/"):
+        return jsonify(
+            error={"code": "FORBIDDEN", "message": "Document key is outside the active company"}
+        ), 403
+    now = datetime.now(UTC)
+    document = (
+        connection.execute(
+            text(
+                "SELECT document_id, checksum_sha256, mime_type "
+                "FROM public.document_asset WHERE storage_key=:storage_key"
+            ),
+            {"storage_key": storage_key},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if document is not None:
+        if document["checksum_sha256"].strip() != checksum or document["mime_type"] != mime_type:
+            return jsonify(
+                error={
+                    "code": "DOCUMENT_METADATA_MISMATCH",
+                    "message": "OCR metadata does not match the stored document",
+                }
+            ), 409
+        document_id = document["document_id"]
+    else:
+        document_id = uuid4()
+    job_id = uuid4()
+    if document is None:
+        connection.execute(
+            text(
+                """
+            INSERT INTO public.document_asset
+              (document_id, storage_key, checksum_sha256, mime_type, byte_size,
+               uploaded_at, encryption_key_ref, retention_status, original_filename)
+            VALUES
+              (:document_id, :storage_key, :checksum, :mime_type, :byte_size,
+               :uploaded_at, :encryption_key_ref, 'ACTIVE', :original_filename)
+            """
+            ),
+            {
+                "document_id": document_id,
+                "storage_key": storage_key,
+                "checksum": checksum,
+                "mime_type": mime_type,
+                "byte_size": int(payload.get("byte_size", 0)),
+                "uploaded_at": now,
+                "encryption_key_ref": payload.get("encryption_key_ref"),
+                "original_filename": payload.get("original_filename"),
+            },
+        )
+    connection.execute(
+        text(
+            """
+            INSERT INTO public.ocr_job
+              (ocr_job_id, document_id, engine, engine_version, status,
+               submitted_at)
+            VALUES
+              (:job_id, :document_id, 'MOCK_LOCAL_OCR', :engine_version,
+               'PENDING_HUMAN_REVIEW', :submitted_at)
+            """
+        ),
+        {
+            "job_id": job_id,
+            "document_id": document_id,
+            "engine_version": payload.get("engine_version"),
+            "submitted_at": now,
+        },
+    )
+    return jsonify(
+        {
+            "ocr_job_id": str(job_id),
+            "document_id": str(document_id),
+            "status": "PENDING_HUMAN_REVIEW",
+            "adapter": "MOCK_LOCAL_OCR",
+            "mill_name": mill_name,
+        }
+    ), 201
+
+
+@integrations_bp.post("/ocr/jobs/<uuid:job_id>/extract")
+@require_internal_company(permission=("integrations", "write"))
+def extract_ocr_job(job_id):
+    payload = request.get_json(silent=True) or {}
+    mill_name = str(payload.get("mill_name", "")).strip()
+    raw_text = str(payload.get("raw_text", "")).strip()
+    if mill_name not in {"Valiant", "Jtex", "Cadini", "Raymond", "Grado"}:
+        return jsonify(
+            error={"code": "VALIDATION_ERROR", "message": "Canonical mill_name is required"}
+        ), 400
+    if not raw_text:
+        return jsonify(error={"code": "VALIDATION_ERROR", "message": "raw_text is required"}), 400
+    connection = get_db_connection()
+    context = get_security_context()
+    job = (
+        connection.execute(
+            text(
+                """
+            SELECT ocr_job_id, status
+            FROM public.ocr_job
+            WHERE ocr_job_id = :job_id
+            """
+            ),
+            {"job_id": job_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if job is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "OCR job not found"}), 404
+    parsed = parse_mill_document(mill_name, raw_text)
+    extraction_id = uuid4()
+    now = datetime.now(UTC)
+    confidence = payload.get("field_confidence", {})
+    if not isinstance(confidence, dict):
+        confidence = {}
+    connection.execute(
+        text(
+            """
+            INSERT INTO public.extraction_result
+              (extraction_id, ocr_job_id, raw_payload, field_confidence,
+               parser_version, created_at)
+            VALUES
+              (:extraction_id, :job_id, CAST(:raw_payload AS JSONB),
+               CAST(:field_confidence AS JSONB), :parser_version, :created_at)
+            """
+        ),
+        {
+            "extraction_id": extraction_id,
+            "job_id": job_id,
+            "raw_payload": json.dumps(parsed),
+            "field_confidence": json.dumps(confidence),
+            "parser_version": "mill-parser-v1",
+            "created_at": now,
+        },
+    )
+    connection.execute(
+        text(
+            """
+            UPDATE public.ocr_job
+            SET status = 'PENDING_HUMAN_REVIEW',
+                completed_at = :completed_at
+            WHERE ocr_job_id = :job_id
+            """
+        ),
+        {"completed_at": now, "job_id": job_id},
+    )
+    return jsonify(
+        {
+            "extraction_id": str(extraction_id),
+            "ocr_job_id": str(job_id),
+            "status": "PENDING_HUMAN_REVIEW",
+            "parsed": parsed,
+            "company_id": str(context.company_id),
+        }
+    )
+
+
+@integrations_bp.post("/ocr/jobs/<uuid:job_id>/review")
+@require_internal_company(permission=("integrations", "approve"))
+def review_ocr_job(job_id):
+    payload = request.get_json(silent=True) or {}
+    decision = str(payload.get("decision", "")).upper()
+    if decision not in {"APPROVE", "REJECT"}:
+        return jsonify(
+            error={"code": "VALIDATION_ERROR", "message": "decision must be APPROVE or REJECT"}
+        ), 400
+    connection = get_db_connection()
+    context = get_security_context()
+    extraction = connection.execute(
+        text(
+            """
+            SELECT extraction_id
+            FROM public.extraction_result
+            WHERE ocr_job_id = :job_id
+            ORDER BY created_at DESC
+            LIMIT 1
+            """
+        ),
+        {"job_id": job_id},
+    ).scalar_one_or_none()
+    if extraction is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Extraction result not found"}), 404
+    corrected_payload = payload.get("corrected_payload")
+    now = datetime.now(UTC)
+    connection.execute(
+        text(
+            """
+            INSERT INTO public.review_decision
+              (review_id, extraction_id, reviewer_id, decision,
+               corrected_payload, reason, reviewed_at)
+            VALUES
+              (:review_id, :extraction_id, :reviewer_id, :decision,
+               CAST(:corrected_payload AS JSONB), :reason, :reviewed_at)
+            """
+        ),
+        {
+            "review_id": uuid4(),
+            "extraction_id": extraction,
+            "reviewer_id": context.user_id,
+            "decision": decision,
+            "corrected_payload": json.dumps(corrected_payload)
+            if corrected_payload is not None
+            else "null",
+            "reason": payload.get("reason"),
+            "reviewed_at": now,
+        },
+    )
+    if decision == "APPROVE":
+        connection.execute(
+            text(
+                """
+                UPDATE public.ocr_job
+                SET status = 'APPROVED'
+                WHERE ocr_job_id = :job_id
+                """
+            ),
+            {"job_id": job_id},
+        )
+    else:
+        connection.execute(
+            text(
+                """
+                UPDATE public.ocr_job
+                SET status = 'REJECTED'
+                WHERE ocr_job_id = :job_id
+                """
+            ),
+            {"job_id": job_id},
+        )
+    return jsonify(
+        {"ocr_job_id": str(job_id), "status": "APPROVED" if decision == "APPROVE" else "REJECTED"}
+    )
+
+
+@integrations_bp.post("/gmail/messages")
+@require_internal_company(permission=("integrations", "write"))
+def record_gmail_message():
+    payload = request.get_json(silent=True) or {}
+    provider_message_id = str(payload.get("provider_message_id", "")).strip()
+    if not provider_message_id:
+        return jsonify(
+            error={"code": "VALIDATION_ERROR", "message": "provider_message_id is required"}
+        ), 400
+    connection = get_db_connection()
+    now = datetime.now(UTC)
+    email_id = uuid4()
+    connection.execute(
+        text(
+            """
+            INSERT INTO public.email_message
+              (email_id, provider_message_id, thread_id, sender,
+               received_at, subject, metadata)
+            VALUES
+              (:email_id, :provider_message_id, :thread_id, :sender,
+               :received_at, :subject, CAST(:metadata AS JSONB))
+            """
+        ),
+        {
+            "email_id": email_id,
+            "provider_message_id": provider_message_id,
+            "thread_id": payload.get("thread_id"),
+            "sender": payload.get("sender"),
+            "received_at": payload.get("received_at", now),
+            "subject": payload.get("subject"),
+            "metadata": json.dumps(payload.get("metadata", {})),
+        },
+    )
+    return jsonify(
+        {
+            "email_id": str(email_id),
+            "provider_message_id": provider_message_id,
+            "adapter": "MOCK_GMAIL",
+        }
+    )
+
+
+@integrations_bp.post("/whatsapp/notifications")
+@require_internal_company(permission=("integrations", "write"))
+def create_whatsapp_notification():
+    payload = request.get_json(silent=True) or {}
+    destination = str(payload.get("destination", "")).strip()
+    template_version = str(payload.get("template_version", "")).strip()
+    if not destination or not template_version:
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "destination and template_version are required",
+            }
+        ), 400
+    connection = get_db_connection()
+    context = get_security_context()
+    now = datetime.now(UTC)
+    event_id = uuid4()
+    route_id = uuid4()
+    notification_id = uuid4()
+    outbox_id = uuid4()
+    source_id = payload.get("source_id") or uuid4()
+    connection.execute(
+        text(
+            """
+            INSERT INTO public.business_event
+              (event_id, company_id, event_type, source_type, source_id,
+               occurred_at, correlation_id, idempotency_key, payload)
+            VALUES
+              (:event_id, :company_id, 'NOTIFICATION_REQUESTED',
+               :source_type, :source_id, :occurred_at, :correlation_id,
+               :idempotency_key, CAST(:payload AS JSONB))
+            """
+        ),
+        {
+            "event_id": event_id,
+            "company_id": context.company_id,
+            "source_type": payload.get("source_type", "CUSTOMER_CONFIRMATION"),
+            "source_id": source_id,
+            "occurred_at": now,
+            "correlation_id": uuid4(),
+            "idempotency_key": f"whatsapp:{uuid4()}",
+            "payload": json.dumps(payload),
+        },
+    )
+    connection.execute(
+        text(
+            """
+            INSERT INTO public.recipient_route
+              (route_id, user_id, customer_contact_id, channel, destination,
+               destination_verified_at, consent_status, preferences)
+            VALUES
+              (:route_id, NULL, :customer_contact_id, 'WHATSAPP', :destination,
+               NULL, :consent_status, CAST(:preferences AS JSONB))
+            """
+        ),
+        {
+            "route_id": route_id,
+            "customer_contact_id": payload.get("customer_contact_id"),
+            "destination": destination,
+            "consent_status": payload.get("consent_status", "PENDING"),
+            "preferences": json.dumps(payload.get("preferences", {})),
+        },
+    )
+    connection.execute(
+        text(
+            """
+            INSERT INTO public.notification
+              (notification_id, event_id, route_id, template_version, status, scheduled_at)
+            VALUES
+              (:notification_id, :event_id, :route_id, :template_version,
+               'QUEUED', :scheduled_at)
+            """
+        ),
+        {
+            "notification_id": notification_id,
+            "event_id": event_id,
+            "route_id": route_id,
+            "template_version": template_version,
+            "scheduled_at": now,
+        },
+    )
+    connection.execute(
+        text(
+            """
+            INSERT INTO public.outbox_message
+              (outbox_id, event_id, status, attempts, available_at, last_error)
+            VALUES
+              (:outbox_id, :event_id, 'PENDING', 0, :available_at, NULL)
+            """
+        ),
+        {"outbox_id": outbox_id, "event_id": event_id, "available_at": now},
+    )
+    return jsonify(
+        {
+            "notification_id": str(notification_id),
+            "status": "QUEUED",
+            "adapter": "MOCK_WHATSAPP",
+            "provider_status_is_delivery_proof": False,
+        }
+    ), 201
+
+
+@integrations_bp.post("/barcode/resolve")
+@require_internal_company(permission=("catalogue", "read"))
+def resolve_barcode():
+    payload = request.get_json(silent=True) or {}
+    raw_value = str(payload.get("raw_value", "")).strip()
+    namespace = str(payload.get("namespace", "")).strip()
+    if not raw_value:
+        return jsonify(error={"code": "VALIDATION_ERROR", "message": "raw_value is required"}), 400
+    connection = get_db_connection()
+    context = get_security_context()
+    label = (
+        connection.execute(
+            text(
+                """
+            SELECT sl.sample_label_id, sl.sample_id, sl.label_type,
+                   sl.normalized_value, sl.namespace,
+                   fs.design_id, fs.shade_id
+            FROM public.sample_label sl
+            JOIN public.fabric_sample fs ON fs.sample_id = sl.sample_id
+            WHERE (:raw_value = sl.raw_value OR :raw_value = sl.normalized_value)
+              AND (:namespace = '' OR sl.namespace = :namespace)
+            LIMIT 1
+            """
+            ),
+            {"raw_value": raw_value, "namespace": namespace},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if label is not None:
+        return jsonify(
+            {
+                "resolved": True,
+                "entity_type": "FABRIC_SAMPLE",
+                "company_id": str(context.company_id),
+                "value": dict(label),
+            }
+        )
+    unit = (
+        connection.execute(
+            text(
+                """
+            SELECT unit_id, design_id, shade_id, unit_type, internal_code,
+                   measured_metres, unit_status
+            FROM public.inventory_unit
+            WHERE company_id = :company_id
+              AND internal_code = :raw_value
+            LIMIT 1
+            """
+            ),
+            {"company_id": context.company_id, "raw_value": raw_value},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if unit is not None:
+        return jsonify(
+            {
+                "resolved": True,
+                "entity_type": "INVENTORY_UNIT",
+                "company_id": str(context.company_id),
+                "value": dict(unit),
+            }
+        )
+    return jsonify({"resolved": False, "entity_type": None, "value": None}), 404
+
+
+@integrations_bp.post("/webhooks/whatsapp")
+def whatsapp_webhook():
+    secret = request.headers.get("X-LoomStack-Webhook-Secret", "")
+    configured = integrations_bp.view_functions  # keep route registration side-effect free
+    del configured
+    from flask import current_app
+
+    expected = str(current_app.config.get("WHATSAPP_WEBHOOK_SECRET", "")).strip()
+    if not expected or secret != expected:
+        return jsonify(
+            error={"code": "UNAUTHORIZED_WEBHOOK", "message": "Invalid webhook secret"}
+        ), 401
+    payload = request.get_json(silent=True) or {}
+    from flask import current_app
+
+    engine = get_engine(current_app)
+    connection = engine.connect()
+    transaction = connection.begin()
+    provider_message_id = str(payload.get("provider_message_id", "")).strip()
+    provider_status = str(payload.get("status", "")).upper()
+    notification_id = payload.get("notification_id")
+    if not provider_message_id or not notification_id:
+        transaction.rollback()
+        connection.close()
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "provider_message_id and notification_id are required",
+            }
+        ), 400
+    notification = connection.execute(
+        text(
+            """
+            SELECT notification_id
+            FROM public.notification
+            WHERE notification_id = :notification_id
+            """
+        ),
+        {"notification_id": notification_id},
+    ).scalar_one_or_none()
+    if notification is None:
+        transaction.rollback()
+        connection.close()
+        return jsonify(error={"code": "NOT_FOUND", "message": "Notification not found"}), 404
+    connection.execute(
+        text(
+            """
+            INSERT INTO public.notification_attempt
+              (attempt_id, notification_id, connection_id,
+               provider_message_id, status, response, attempted_at)
+            VALUES
+              (:attempt_id, :notification_id, NULL,
+               :provider_message_id, :status, CAST(:response AS JSONB), :attempted_at)
+            """
+        ),
+        {
+            "attempt_id": uuid4(),
+            "notification_id": notification_id,
+            "provider_message_id": provider_message_id,
+            "status": provider_status or "UNKNOWN",
+            "response": json.dumps(payload),
+            "attempted_at": datetime.now(UTC),
+        },
+    )
+    transaction.commit()
+    connection.close()
+    return jsonify(
+        {
+            "accepted": True,
+            "provider_status_is_delivery_proof": False,
+            "physical_collection_confirmed": False,
+        }
+    )
+
+
+@integrations_bp.post("/webhooks/gmail")
+def gmail_webhook():
+    secret = request.headers.get("X-LoomStack-Webhook-Secret", "")
+    from flask import current_app
+
+    expected = str(current_app.config.get("GMAIL_WEBHOOK_SECRET", "")).strip()
+    if not expected or secret != expected:
+        return jsonify(
+            error={"code": "UNAUTHORIZED_WEBHOOK", "message": "Invalid webhook secret"}
+        ), 401
+    payload = request.get_json(silent=True) or {}
+    provider_message_id = str(payload.get("provider_message_id", "")).strip()
+    if not provider_message_id:
+        return jsonify(
+            error={"code": "VALIDATION_ERROR", "message": "provider_message_id is required"}
+        ), 400
+    connection = get_db_connection() if False else None
+    del connection
+    return jsonify({"accepted": True, "provider_message_id": provider_message_id})
+
+
+@integrations_bp.post("/integrations/outbox/process")
+@require_internal_company(permission=("integrations", "write"))
+def process_outbox():
+    connection = get_db_connection()
+    now = datetime.now(UTC)
+    messages = connection.execute(
+        text(
+            """
+            SELECT outbox_id, event_id, attempts
+            FROM public.outbox_message
+            WHERE status IN ('PENDING', 'RETRY')
+              AND available_at <= :now
+            ORDER BY available_at
+            LIMIT 50
+            """
+        ),
+        {"now": now},
+    ).mappings()
+    processed = 0
+    retrying = 0
+    for message in messages:
+        attempts = int(message["attempts"]) + 1
+        connection.execute(
+            text(
+                """
+                UPDATE public.outbox_message
+                SET status = 'DISPATCHED',
+                    attempts = :attempts,
+                    last_error = NULL
+                WHERE outbox_id = :outbox_id
+                """
+            ),
+            {"attempts": attempts, "outbox_id": message["outbox_id"]},
+        )
+        processed += 1
+    return jsonify(
+        {
+            "adapter": "MOCK_OUTBOX",
+            "processed": processed,
+            "retrying": retrying,
+        }
+    )
