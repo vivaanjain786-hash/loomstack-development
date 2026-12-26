@@ -43,15 +43,15 @@
 - Read-only reconciliation of the live Neon validation branch.
 - Migration guard rejects the owner and runtime roles as migration authorities.
 - Neon integration tests load `backend/.env`, require explicit opt-in and verify the target before test queries.
-- Backend `DATABASE_URL` now resolves read-only as `loomstack_app` on `loomstack-rls-validation`; the app signing key is configured locally, but Neon still needs the matching private DB key and synthetic fixtures.
-- Signed transaction-context HMAC implementation and fail-closed PostgreSQL verifier/customer-account RLS applied to the validation branch only. The private DB key table remains empty; access currently fails closed. See `docs/NEON_RLS_SECURITY_REMEDIATION.md`.
+- Backend `DATABASE_URL` resolves as `loomstack_app` on `loomstack-rls-validation`; the privileged URL is isolated to provisioning and never used for tests.
+- Signed transaction-context HMAC implementation and fail-closed PostgreSQL verifier/customer-account RLS applied to the validation branch only. Exactly one matching private DB key is provisioned and verified through `loomstack_app`. See `docs/NEON_RLS_SECURITY_REMEDIATION.md`.
 - Neon integration harness now requires `loomstack_app`, a context signing key, and all 11 synthetic fixture UUID variables when explicitly enabled; missing setup raises a pytest usage error.
 
 ## Verified
 
 - Backend: 113 passed, 7 skipped (live Neon integration requires the guarded validation connection and reconciled baseline).
 - Ruff: passed.
-- Current security-remediation verification: backend 121 passed, 7 skipped; Ruff passed. Signed-context unit tests passed. The current app-role Neon connection was verified against the validation branch, but integration tests remain blocked by the empty private DB key table and missing synthetic fixtures.
+- Current security-remediation verification: all seven Neon integration tests passed through `loomstack_app`; full backend suite 121 passed, 7 opt-in Neon tests skipped by default; Ruff passed.
 - Web: production build passed.
 - Web lint: passed.
 - Git: baseline commit and core-workflow milestone committed.
@@ -67,7 +67,7 @@
 - Complete Flutter catalogue/scanning/offline workflows.
 - Complete web catalogue, portal, reports and analytics.
 - Live Neon validation, RLS policy hardening and migration reconciliation.
-- Validation branch has 84 RLS-enabled tables and 36 policies after the approved signed-context/customer-account migration; customer account, customer identity and portal membership now force RLS. Positive fixture-based isolation remains unverified.
+- Validation branch has 84 RLS-enabled tables and 36 policies after the approved signed-context/customer-account migration; customer account, customer identity and portal membership now force RLS. Positive company/customer fixture-based isolation passed all seven Neon integration tests.
 - The legacy migration ledger has four rows, including one placeholder checksum; Alembic has no version table and revisions 20261226_01 through 20261226_05 have no approved baseline.
 - Full Neon RLS, Solo/Meghaji, tenant, workflow, concurrency and query-plan tests remain blocked until canonical schema sources and restricted database test/migration roles are available.
 - See `docs/NEON_RECONCILIATION_REPORT.md`, `docs/DATABASE_ARCHITECTURE.md`, `docs/DATABASE_SECURITY.md` and `docs/NEON_DEPLOYMENT.md`.

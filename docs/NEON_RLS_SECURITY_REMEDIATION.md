@@ -63,9 +63,8 @@ context GUC. It fails closed on malformed or invalid values.
 
 The key must be URL-safe base64 for at least 32 random bytes, provisioned
 outside Git and stored in the deployment secret manager and the private
-database key table. The app environment now contains a valid key, but Neon
-currently reports zero active private database keys. Signed-context policies
-therefore still fail closed. Do not put the key into SQL, a migration literal,
+database key table. The provisioner has verified exactly one matching active
+private database key. Do not put the key into SQL, a migration literal,
 test fixture, or log. Key rotation needs an overlap plan and must not delete the
 previous key until old signed transactions expire.
 
@@ -112,14 +111,13 @@ four IDs):
 | Customer accounts | `...ACCOUNT_ID`, `...OTHER_ACCOUNT_ID` (also uses active user, tenant, company and other-company IDs above) | Two synthetic accounts and customer identities, with only the first linked to an active synthetic portal membership for the active user. The second must be in the same company to test account isolation; `OTHER_COMPANY_ID` is used for company-GUC forgery. |
 | Revoked customer | `...REVOKED_USER_ID`, `...REVOKED_ACCOUNT_ID` (also uses tenant and company IDs above) | Synthetic account and portal membership that is revoked or inactive. |
 
-The exact table columns and FK order must be read from the validation branch
-before creating fixtures. Create only rows carrying a unique test marker and
-fresh UUIDs. Confirm that all candidate IDs are absent before insertion. Do not
-reuse real customer, user, company, invoice, payment, or financial records.
-Cleanup may delete only rows created by this fixture run, identified by its
-marker and exact UUID allowlist, in reverse FK order, after confirming no
-business row references them. If cleanup cannot prove ownership and scope,
-leave the synthetic rows for review. No fixture rows have been created yet.
+The fixture seeder was checked against the live table columns and FK order. It
+creates only fresh UUIDs and synthetic `.invalid` user emails, preflights
+generated IDs/codes, and does not update or delete rows. The synthetic rows now
+exist only on the validation branch; their IDs are stored in ignored
+`backend/.env` for repeatable runs. No real customer or financial data was
+used. Any cleanup must use that exact UUID allowlist in reverse FK order; no
+cleanup was run.
 
 ## SQL approval and rollout
 
@@ -135,13 +133,12 @@ tracking remains inconsistent and this applied SQL must be reconciled into the
 authoritative chain before any further migration.
 
 Read-only post-apply checks confirmed 36 `loomstack_app` policies reference the
-signed verifier, the account/identity/portal tables have forced RLS, and the
-verifier returns false for an empty or forged context. `loomstack_app` remains
-non-superuser and `BYPASSRLS=false`. The active key count is zero. Consequently,
-the policies currently fail closed and deny protected rows until the same
-signing key is provisioned to the app secret store and private database table.
-The app role has neither USAGE on the private schema nor SELECT on that table;
-it can execute only the verifier. Do not apply this draft to
+signed verifier and the account/identity/portal tables have forced RLS. The
+provisioner verified exactly one matching active database key and, using
+`loomstack_app`, verified a valid signature and rejected a forged context.
+`loomstack_app` remains non-superuser and `BYPASSRLS=false`. It has no USAGE on
+the private schema and no SELECT, INSERT, UPDATE, DELETE, or TRUNCATE privilege
+on the key table; it can execute only the verifier. Do not apply this draft to
 `loomstack-development` or production.
 
 The current `customer_company_account_internal_insert` and
@@ -163,8 +160,9 @@ It has not been applied and needs separate approval.
 | No-context company/account access | PASSED through `loomstack_app` (both visible row counts were zero) |
 | Customer account and portal RLS flags | PASSED (enabled and forced on account, identity, and portal membership tables) |
 | Configured backend URL runtime role | PASSED (read-only check: `loomstack_app`, target branch, non-superuser, `BYPASSRLS=false`) |
-| Signed-context and integration-gate local tests | PASSED (8 passed; 7 live tests explicitly skipped) |
-| Seven Neon integration tests | SKIPPED by opt-in gate; local key is set but no active DB key or fixture IDs |
-| Positive company/customer isolation | NOT VERIFIED; no synthetic fixtures and no active DB signing key |
+| Key provisioning and restricted-role signature check | PASSED (one matching active key; valid signature accepted; forged GUC denied) |
+| Fixture safety | PASSED (fresh synthetic rows only; no existing rows updated or deleted) |
+| Seven Neon integration tests | PASSED (7 passed through `loomstack_app` with explicit opt-in) |
+| Positive company/customer isolation | PASSED (synthetic fixtures; cross-company, account, and forgery denials) |
 | Full backend suite | PASSED (121 passed, 7 skipped) |
 | Full Ruff | PASSED |

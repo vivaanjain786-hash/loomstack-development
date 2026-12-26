@@ -25,8 +25,15 @@ BRANCH_ID = "br-wandering-bar-bio3699x"
 DATABASE_NAME = "neondb"
 
 
+def _driver_url(raw_url: str):
+    url = make_url(raw_url)
+    if url.drivername.lower() in {"postgres", "postgresql"}:
+        return url.set(drivername="postgresql+psycopg")
+    return url
+
+
 def _verify_application_signature(app_url: str, encoded_key: str) -> None:
-    engine = create_engine(app_url, pool_pre_ping=True)
+    engine = create_engine(_driver_url(app_url), pool_pre_ping=True)
     try:
         with engine.begin() as connection:
             target = connection.execute(
@@ -48,31 +55,31 @@ def _verify_application_signature(app_url: str, encoded_key: str) -> None:
                                'public.loomstack_context_is_valid()',
                                'EXECUTE'
                            ) AS can_verify,
-                           has_table_privilege(
-                               current_user,
-                               'loomstack_private.context_signing_key',
-                               'SELECT'
-                           ) AS can_select_key,
-                           has_table_privilege(
-                               current_user,
-                               'loomstack_private.context_signing_key',
-                               'INSERT'
-                           ) AS can_insert_key,
-                           has_table_privilege(
-                               current_user,
-                               'loomstack_private.context_signing_key',
-                               'UPDATE'
-                           ) AS can_update_key,
-                           has_table_privilege(
-                               current_user,
-                               'loomstack_private.context_signing_key',
-                               'DELETE'
-                           ) AS can_delete_key,
-                           has_table_privilege(
-                               current_user,
-                               'loomstack_private.context_signing_key',
-                               'TRUNCATE'
-                           ) AS can_truncate_key
+                           (SELECT has_table_privilege(current_user, key_table.oid, 'SELECT')
+                              FROM pg_class key_table
+                              JOIN pg_namespace key_schema ON key_schema.oid=key_table.relnamespace
+                             WHERE key_schema.nspname='loomstack_private'
+                               AND key_table.relname='context_signing_key') AS can_select_key,
+                           (SELECT has_table_privilege(current_user, key_table.oid, 'INSERT')
+                              FROM pg_class key_table
+                              JOIN pg_namespace key_schema ON key_schema.oid=key_table.relnamespace
+                             WHERE key_schema.nspname='loomstack_private'
+                               AND key_table.relname='context_signing_key') AS can_insert_key,
+                           (SELECT has_table_privilege(current_user, key_table.oid, 'UPDATE')
+                              FROM pg_class key_table
+                              JOIN pg_namespace key_schema ON key_schema.oid=key_table.relnamespace
+                             WHERE key_schema.nspname='loomstack_private'
+                               AND key_table.relname='context_signing_key') AS can_update_key,
+                           (SELECT has_table_privilege(current_user, key_table.oid, 'DELETE')
+                              FROM pg_class key_table
+                              JOIN pg_namespace key_schema ON key_schema.oid=key_table.relnamespace
+                             WHERE key_schema.nspname='loomstack_private'
+                               AND key_table.relname='context_signing_key') AS can_delete_key,
+                           (SELECT has_table_privilege(current_user, key_table.oid, 'TRUNCATE')
+                              FROM pg_class key_table
+                              JOIN pg_namespace key_schema ON key_schema.oid=key_table.relnamespace
+                             WHERE key_schema.nspname='loomstack_private'
+                               AND key_table.relname='context_signing_key') AS can_truncate_key
                     """
                 )
             ).mappings().one()
@@ -144,6 +151,7 @@ def _verify_application_signature(app_url: str, encoded_key: str) -> None:
 
 
 def main() -> int:
+    stage = "configuration"
     load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
     provision_url = os.getenv("LOOMSTACK_VALIDATION_PROVISION_DATABASE_URL", "").strip()
     app_url = os.getenv("LOOMSTACK_VALIDATION_DATABASE_URL", "").strip() or os.getenv(
@@ -165,7 +173,7 @@ def main() -> int:
         return 2
 
     try:
-        url = make_url(provision_url)
+        url = _driver_url(provision_url)
     except Exception:
         print("The validation provisioning URL is invalid.")
         return 2
@@ -176,7 +184,7 @@ def main() -> int:
         print("Use a privileged validation-only URL for provisioning, never for tests.")
         return 2
     try:
-        app_url_role = make_url(app_url).username
+        app_url_role = _driver_url(app_url).username
     except Exception:
         print("The application URL is invalid.")
         return 2
@@ -184,8 +192,9 @@ def main() -> int:
         print("The application verification URL must use loomstack_app.")
         return 2
 
-    engine = create_engine(provision_url, pool_pre_ping=True)
+    engine = create_engine(url, pool_pre_ping=True)
     try:
+        stage = "privileged validation connection"
         with engine.begin() as connection:
             target = connection.execute(
                 text(
@@ -300,14 +309,18 @@ def main() -> int:
             ).scalar_one()
             if not role_check:
                 raise RuntimeError("Application role key isolation failed verification.")
+        stage = "restricted-role signed-context verification"
         _verify_application_signature(app_url, encoded_key)
         print(
             "One active key provisioned and verified through loomstack_app "
             "on the validation branch."
         )
         return 0
-    except Exception:
-        print("Provisioning failed; secret and connection details were not logged.")
+    except Exception as exc:
+        print(
+            f"Provisioning failed during {stage} ({type(exc).__name__}); "
+            "secret and connection details were not logged."
+        )
         return 2
     finally:
         engine.dispose()

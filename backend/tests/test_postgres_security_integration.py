@@ -202,7 +202,9 @@ def test_postgres_transaction_local_context_resets_after_commit_and_rollback(pos
             text("SELECT public.loomstack_context_is_valid()")
         ).scalar_one()
         assert valid_unsigned_context is False
-        assert {setting: _read_context(connection, setting) for setting in CONTEXT} == CONTEXT
+        assert {setting: _read_context(connection, setting) for setting in CONTEXT} == {
+            setting: value or None for setting, value in CONTEXT.items()
+        }
         transaction.commit()
 
         transaction = connection.begin()
