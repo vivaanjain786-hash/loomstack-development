@@ -41,6 +41,10 @@ The main release blockers are migration authority and canonical schema reconcili
 - **Accounting:** balanced idempotent journal-domain logic for sales invoices and customer payments, journal listing, policy configuration, and pending-post processing. Persistent accounting schema exists as an Alembic revision but was absent in the validation database snapshot documented before recent work; it must not be treated as safely deployed until schema/migration reconciliation proves otherwise.
 - **Accounting additions:** company chart-of-accounts CRUD, posted-journal reversal, and a posted-line trial balance were added. The chart-of-accounts migration is source revision `20261226_06` and has not been applied or deployed by this implementation pass.
 - **Integrations:** document upload/download URL endpoints and metadata confirmation; OCR job lifecycle, extraction/review and mill-specific parsing; Gmail message capture and procurement-confirmation processing; WhatsApp notification creation; barcode resolution; authenticated Gmail/WhatsApp webhook routes; outbox records and a manually invoked mock outbox processor.
+- **OCR:** Tesseract image OCR, digital-PDF text extraction, optional Google Vision, mill-specific
+  field parsing, confidence values, company-scoped job queues, web review, mobile ML Kit capture,
+  and human approve/reject decisions are implemented. OCR approval remains a separate review event
+  and cannot directly post inventory or accounting transactions.
 
 ### Web application
 
@@ -112,7 +116,7 @@ A read-only query was made against project `round-sunset-88148264`, branch `loom
 
 ### Integrations and operations
 
-- OCR currently has a `MOCK_LOCAL_OCR` adapter; Gmail, WhatsApp and outbox paths include mock adapters. Configure real provider credentials, consent/webhook verification, retries and delivery-state handling.
+- Gmail, WhatsApp and outbox paths include mock adapters. Configure real provider credentials, consent/webhook verification, retries and delivery-state handling. OCR uses Tesseract or Google Vision configuration; live OCR availability still depends on the deployed executable or Google credentials.
 - Add durable background workers/schedulers for OCR, outbox delivery, email/WhatsApp and retries. Current outbox processing is an API-triggered mock path, not an operated worker system.
 - Production object-storage configuration, lifecycle/retention, encryption, malware scanning, upload limits and restore procedures need completion and verification.
 - Select and deploy hosting, environment secrets, observability/alerts, backups, restore drills, incident response and capacity controls.

@@ -28,6 +28,10 @@ class Config:
     OBJECT_STORAGE_ACCESS_KEY = os.getenv("OBJECT_STORAGE_ACCESS_KEY", "")
     OBJECT_STORAGE_SECRET_KEY = os.getenv("OBJECT_STORAGE_SECRET_KEY", "")
     OBJECT_STORAGE_PRESIGN_SECONDS = int(os.getenv("OBJECT_STORAGE_PRESIGN_SECONDS", "900"))
+    OCR_PROVIDER = os.getenv("OCR_PROVIDER", "tesseract").lower()
+    OCR_LANGUAGE = os.getenv("OCR_LANGUAGE", "eng")
+    TESSERACT_CMD = os.getenv("TESSERACT_CMD", "")
+    GOOGLE_APPLICATION_CREDENTIALS = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 
     @classmethod
     def validate_runtime_secrets(cls):

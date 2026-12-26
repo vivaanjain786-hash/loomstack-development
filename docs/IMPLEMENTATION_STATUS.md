@@ -31,7 +31,12 @@
 - Company chart-of-accounts API and web workflow.
 - Posted journal reversal with idempotent replay protection.
 - Trial-balance API and web reporting.
-- Mock OCR document jobs, mill-specific extraction parsers and human review decisions.
+- Real OCR extraction adapters: local Tesseract for images, digital-PDF text extraction,
+  and Google Vision adapter support with external credentials.
+- OCR fields include mill/design/quality/shade/grade/quantity/metres/rate/discount/HSN/GST
+  and bill/challan/invoice date, with parser and engine confidence metadata.
+- OCR web review and mobile capture/review workflows. Approved OCR results never
+  automatically post inventory or financial transactions.
 - Gmail message capture and WhatsApp notification/outbox framework.
 - Barcode resolution across inventory unit codes and canonical sample labels.
 - Mill confirmation capture and approval.

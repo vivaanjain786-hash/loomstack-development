@@ -8,6 +8,7 @@ from flask import Blueprint, jsonify, request
 from sqlalchemy import text
 
 from app.domain.integrations import parse_mill_document
+from app.domain.ocr import extract_text_from_document
 from app.extensions import get_engine
 from app.security.tenant_context import (
     get_db_connection,
@@ -298,6 +299,10 @@ def create_ocr_job():
                 "original_filename": payload.get("original_filename"),
             },
         )
+    from flask import current_app
+
+    provider = str(current_app.config.get("OCR_PROVIDER", "tesseract")).strip().lower()
+    engine = "google-vision" if provider == "google_vision" else "tesseract"
     connection.execute(
         text(
             """
@@ -305,13 +310,14 @@ def create_ocr_job():
               (ocr_job_id, document_id, engine, engine_version, status,
                submitted_at)
             VALUES
-              (:job_id, :document_id, 'MOCK_LOCAL_OCR', :engine_version,
-               'PENDING_HUMAN_REVIEW', :submitted_at)
+              (:job_id, :document_id, :engine, :engine_version,
+               'PENDING_PROCESSING', :submitted_at)
             """
         ),
         {
             "job_id": job_id,
             "document_id": document_id,
+            "engine": engine,
             "engine_version": payload.get("engine_version"),
             "submitted_at": now,
         },
@@ -320,8 +326,8 @@ def create_ocr_job():
         {
             "ocr_job_id": str(job_id),
             "document_id": str(document_id),
-            "status": "PENDING_HUMAN_REVIEW",
-            "adapter": "MOCK_LOCAL_OCR",
+            "status": "PENDING_PROCESSING",
+            "adapter": engine,
             "mill_name": mill_name,
         }
     ), 201
@@ -345,9 +351,11 @@ def extract_ocr_job(job_id):
         connection.execute(
             text(
                 """
-            SELECT ocr_job_id, status
-            FROM public.ocr_job
-            WHERE ocr_job_id = :job_id
+            SELECT j.ocr_job_id, j.status, j.engine, d.storage_key,
+                   d.mime_type, d.company_id
+            FROM public.ocr_job j
+            JOIN public.document_asset d ON d.document_id=j.document_id
+            WHERE j.ocr_job_id=:job_id
             """
             ),
             {"job_id": job_id},
@@ -357,12 +365,85 @@ def extract_ocr_job(job_id):
     )
     if job is None:
         return jsonify(error={"code": "NOT_FOUND", "message": "OCR job not found"}), 404
+    if job["company_id"] != context.company_id:
+        return jsonify(error={"code": "NOT_FOUND", "message": "OCR job not found"}), 404
+    engine_confidence: dict[str, float] = {}
+    engine_version = str(job["engine"] or "ocr")
+    if not raw_text:
+        store = _object_store()
+        if store is None:
+            connection.execute(
+                text("UPDATE public.ocr_job SET status='FAILED', error=:error, completed_at=:now "
+                     "WHERE ocr_job_id=:job_id"),
+                {"error": "Object storage is not configured", "now": datetime.now(UTC),
+                 "job_id": job_id},
+            )
+            return jsonify(
+                error={"code": "OCR_PROCESSING_UNAVAILABLE",
+                       "message": "Object storage is not configured"}
+            ), 503
+        from flask import current_app
+
+        try:
+            response = store.get_object(
+                Bucket=current_app.config["OBJECT_STORAGE_BUCKET"],
+                Key=job["storage_key"],
+            )
+            content = response["Body"].read()
+            raw_text, engine_confidence, engine_version, engine_error = extract_text_from_document(
+                content,
+                str(job["mime_type"]),
+                provider=str(current_app.config.get("OCR_PROVIDER", "tesseract")),
+                language=str(current_app.config.get("OCR_LANGUAGE", "eng")),
+                tesseract_cmd=str(current_app.config.get("TESSERACT_CMD", "")),
+            )
+            if engine_error:
+                raise RuntimeError(engine_error)
+        except Exception as exc:
+            connection.execute(
+                text("UPDATE public.ocr_job SET status='FAILED', error=:error, completed_at=:now "
+                     "WHERE ocr_job_id=:job_id"),
+                {"error": str(exc)[:1000], "now": datetime.now(UTC), "job_id": job_id},
+            )
+            return jsonify(
+                error={"code": "OCR_PROCESSING_FAILED", "message": str(exc)}
+            ), 422
+    if not raw_text:
+        connection.execute(
+            text("UPDATE public.ocr_job SET status='FAILED', error=:error, completed_at=:now "
+                 "WHERE ocr_job_id=:job_id"),
+            {"error": "OCR returned no text", "now": datetime.now(UTC), "job_id": job_id},
+        )
+        return jsonify(
+            error={"code": "OCR_NO_TEXT", "message": "OCR returned no readable text"}
+        ), 422
     parsed = parse_mill_document(mill_name, raw_text)
     extraction_id = uuid4()
     now = datetime.now(UTC)
     confidence = payload.get("field_confidence", {})
     if not isinstance(confidence, dict):
         confidence = {}
+    parser_confidence = parsed.pop("_confidence", {})
+    for field, score in parser_confidence.items():
+        confidence.setdefault(field, score)
+    if engine_confidence:
+        confidence["_engine_words"] = engine_confidence
+    confidence["_overall"] = min(
+        1.0,
+        max(
+            0.0,
+            sum(
+                float(score)
+                for field, score in confidence.items()
+                if field != "_engine_words" and isinstance(score, (int, float))
+            )
+            / max(1, sum(
+                1
+                for field, score in confidence.items()
+                if field != "_engine_words" and isinstance(score, (int, float))
+            )),
+        ),
+    )
     connection.execute(
         text(
             """
@@ -379,7 +460,7 @@ def extract_ocr_job(job_id):
             "job_id": job_id,
             "raw_payload": json.dumps(parsed),
             "field_confidence": json.dumps(confidence),
-            "parser_version": "mill-parser-v1",
+            "parser_version": f"mill-parser-v2:{engine_version}",
             "created_at": now,
         },
     )
@@ -400,9 +481,91 @@ def extract_ocr_job(job_id):
             "ocr_job_id": str(job_id),
             "status": "PENDING_HUMAN_REVIEW",
             "parsed": parsed,
+            "field_confidence": confidence,
             "company_id": str(context.company_id),
         }
     )
+
+
+@integrations_bp.get("/ocr/jobs")
+@require_internal_company(permission=("integrations", "read"))
+def list_ocr_jobs():
+    context = get_security_context()
+    rows = (
+        get_db_connection()
+        .execute(
+            text("""
+            SELECT j.ocr_job_id, j.document_id, j.engine, j.engine_version,
+                   j.status, j.submitted_at, j.completed_at, j.error,
+                   d.original_filename, d.mime_type
+            FROM public.ocr_job j
+            JOIN public.document_asset d ON d.document_id=j.document_id
+            WHERE d.company_id=:company_id
+            ORDER BY j.submitted_at DESC
+            LIMIT 200
+            """),
+            {"company_id": context.company_id},
+        )
+        .mappings()
+    )
+    result = []
+    for row in rows:
+        item = dict(row)
+        for key, value in list(item.items()):
+            if hasattr(value, "isoformat"):
+                item[key] = value.isoformat()
+        result.append(item)
+    return jsonify(result)
+
+
+@integrations_bp.get("/ocr/jobs/<uuid:job_id>")
+@require_internal_company(permission=("integrations", "read"))
+def get_ocr_job(job_id):
+    context = get_security_context()
+    job = (
+        get_db_connection()
+        .execute(
+            text("""
+            SELECT j.ocr_job_id, j.document_id, j.engine, j.engine_version,
+                   j.status, j.submitted_at, j.completed_at, j.error,
+                   d.original_filename, d.mime_type, d.storage_key
+            FROM public.ocr_job j
+            JOIN public.document_asset d ON d.document_id=j.document_id
+            WHERE j.ocr_job_id=:job_id AND d.company_id=:company_id
+            """),
+            {"job_id": job_id, "company_id": context.company_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if job is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "OCR job not found"}), 404
+    extraction = (
+        get_db_connection()
+        .execute(
+            text("""
+            SELECT er.extraction_id, er.raw_payload, er.field_confidence,
+                   er.parser_version, er.created_at
+            FROM public.extraction_result er
+            WHERE er.ocr_job_id=:job_id
+            ORDER BY er.created_at DESC
+            LIMIT 1
+            """),
+            {"job_id": job_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    result = dict(job)
+    for key, value in list(result.items()):
+        if hasattr(value, "isoformat"):
+            result[key] = value.isoformat()
+    if extraction is not None:
+        result["extraction"] = dict(extraction)
+        for key, value in list(result["extraction"].items()):
+            if hasattr(value, "isoformat"):
+                result["extraction"][key] = value.isoformat()
+    return jsonify(result)
 
 
 @integrations_bp.post("/ocr/jobs/<uuid:job_id>/review")
@@ -419,18 +582,37 @@ def review_ocr_job(job_id):
     extraction = connection.execute(
         text(
             """
-            SELECT extraction_id
-            FROM public.extraction_result
-            WHERE ocr_job_id = :job_id
-            ORDER BY created_at DESC
+            SELECT er.extraction_id, er.raw_payload
+            FROM public.extraction_result er
+            JOIN public.ocr_job j ON j.ocr_job_id=er.ocr_job_id
+            JOIN public.document_asset d ON d.document_id=j.document_id
+            WHERE er.ocr_job_id=:job_id
+              AND d.company_id=:company_id
+              AND j.status='PENDING_HUMAN_REVIEW'
+            ORDER BY er.created_at DESC
             LIMIT 1
             """
         ),
-        {"job_id": job_id},
-    ).scalar_one_or_none()
+        {"job_id": job_id, "company_id": context.company_id},
+    ).mappings().one_or_none()
     if extraction is None:
-        return jsonify(error={"code": "NOT_FOUND", "message": "Extraction result not found"}), 404
+        return jsonify(
+            error={
+                "code": "NOT_FOUND_OR_NOT_REVIEWABLE",
+                "message": "OCR extraction was not found or is no longer reviewable",
+            }
+        ), 404
     corrected_payload = payload.get("corrected_payload")
+    if corrected_payload is not None and not isinstance(corrected_payload, dict):
+        return jsonify(
+            error={"code": "VALIDATION_ERROR", "message": "corrected_payload must be an object"}
+        ), 400
+    if corrected_payload is not None:
+        raw_payload = extraction["raw_payload"] or {}
+        if isinstance(raw_payload, str):
+            raw_payload = json.loads(raw_payload)
+        raw_payload.update(corrected_payload)
+        corrected_payload = raw_payload
     now = datetime.now(UTC)
     connection.execute(
         text(
@@ -445,7 +627,7 @@ def review_ocr_job(job_id):
         ),
         {
             "review_id": uuid4(),
-            "extraction_id": extraction,
+            "extraction_id": extraction["extraction_id"],
             "reviewer_id": context.user_id,
             "decision": decision,
             "corrected_payload": json.dumps(corrected_payload)

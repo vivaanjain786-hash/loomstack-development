@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use -- keep compatibility with Flutter stable material widgets.
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
+import 'package:image_picker/image_picker.dart';
 
 import 'api_client.dart';
 import 'storage_service.dart';
@@ -201,6 +202,60 @@ class _DashboardPageState extends State<DashboardPage> {
     } catch (error) {
       setState(() => _error = error.toString());
     }
+
+    Future<void> _reviewJob(Map<String, dynamic> job) async {
+      if (job['status'] != 'PENDING_HUMAN_REVIEW') return;
+      final jobId = job['ocr_job_id'].toString();
+      try {
+        final detail = await widget.api.getMap('ocr/jobs/$jobId');
+        final extraction = detail['extraction'];
+        final payload = extraction is Map
+            ? Map<String, dynamic>.from(extraction['raw_payload'] as Map)
+            : <String, dynamic>{};
+        if (!mounted) return;
+        final decision = await showDialog<String>(
+          context: context,
+          builder: (_) => AlertDialog(
+            title: const Text('Review OCR extraction'),
+            content: SingleChildScrollView(
+              child: Text(
+                payload.isEmpty
+                    ? 'No extracted fields.'
+                    : const JsonEncoder.withIndent('  ').convert(payload),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, 'REJECT'),
+                child: const Text('Reject'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, 'APPROVE'),
+                child: const Text('Approve'),
+              ),
+            ],
+          ),
+        );
+        if (decision == null) return;
+        setState(() {
+          _busy = true;
+          _error = null;
+        });
+        await widget.api.post('ocr/jobs/$jobId/review', {
+          'decision': decision,
+          'reason': 'Verified in mobile OCR review',
+        });
+        setState(() => _message =
+            decision == 'APPROVE'
+                ? 'OCR extraction approved.'
+                : 'OCR extraction rejected.');
+        await _load();
+      } catch (error) {
+        if (mounted) setState(() => _error = error.toString());
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+    }
   }
 
   @override
@@ -243,6 +298,11 @@ class _DashboardPageState extends State<DashboardPage> {
         'label': 'Catalogue',
         'endpoint': 'catalogue/designs',
         'title': 'Fabric catalogue',
+      },
+      {
+        'label': 'OCR',
+        'endpoint': 'ocr/jobs',
+        'title': 'OCR and document review',
       },
     ];
     return Scaffold(
@@ -318,6 +378,8 @@ class _DashboardPageState extends State<DashboardPage> {
                               ? ReceivingWorkflowPage(api: widget.api)
                               : module['label'] == 'Dispatch'
                                   ? MobileDispatchPage(api: widget.api)
+                                  : module['label'] == 'OCR'
+                                      ? OcrWorkflowPage(api: widget.api)
                               : ApiListPage(
                               api: widget.api,
                               title: module['title'] as String,
@@ -838,6 +900,152 @@ class _MobileDispatchPageState extends State<MobileDispatchPage> {
       if (_busy) const LinearProgressIndicator(),
       if (_dispatches.isEmpty && _error == null) const Text('No dispatches yet. Create a partial dispatch from the web sales workspace.'),
     ]),
+  );
+}
+
+class OcrWorkflowPage extends StatefulWidget {
+  const OcrWorkflowPage({required this.api, super.key});
+  final LoomStackApi api;
+
+  @override
+  State<OcrWorkflowPage> createState() => _OcrWorkflowPageState();
+}
+
+class _OcrWorkflowPageState extends State<OcrWorkflowPage> {
+  final _rawText = TextEditingController();
+  String _mill = 'Valiant';
+  bool _busy = false;
+  String? _message;
+  String? _error;
+  List<dynamic> _jobs = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _rawText.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final jobs = await widget.api.getList('ocr/jobs');
+      if (mounted) setState(() => _jobs = jobs);
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    }
+  }
+
+  Future<void> _captureAndExtract() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _message = null;
+    });
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.camera,
+        imageQuality: 88,
+        maxWidth: 2400,
+      );
+      if (picked == null) return;
+      final file = File(picked.path);
+      final storage = await LoomStorage.open();
+      final text = await storage.recognizeText(picked.path);
+      final uploaded = await widget.api.uploadDocument(
+        file,
+        mimeType: 'image/jpeg',
+      );
+      await storage.saveOcrResult(
+        widget.api.companyId!,
+        uploaded['document_id']?.toString() ?? uploaded['storage_key']?.toString() ?? '',
+        text,
+      );
+      final job = await widget.api.post('ocr/jobs', {
+        'mill_name': _mill,
+        'storage_key': uploaded['storage_key'],
+        'checksum_sha256': await storage.sha256File(file),
+        'mime_type': 'image/jpeg',
+      });
+      await widget.api.post(
+        "ocr/jobs/${job['ocr_job_id']}/extract",
+        {'mill_name': _mill, 'raw_text': text},
+      );
+      if (mounted) {
+        setState(() {
+          _rawText.text = text;
+          _message =
+              'Captured and extracted. Human review is required; no transaction was posted.';
+        });
+      }
+      await _load();
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text('OCR and document review'),
+      actions: [
+        IconButton(onPressed: _busy ? null : _load, icon: const Icon(Icons.refresh)),
+      ],
+    ),
+    body: ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        DropdownButtonFormField<String>(
+          initialValue: _mill,
+          decoration: const InputDecoration(
+            labelText: 'Mill',
+            border: OutlineInputBorder(),
+          ),
+          items: const [
+            DropdownMenuItem(value: 'Valiant', child: Text('Valiant')),
+            DropdownMenuItem(value: 'Cadini', child: Text('Cadini')),
+            DropdownMenuItem(value: 'Jtex', child: Text('Jtex')),
+            DropdownMenuItem(value: 'Raymond', child: Text('Raymond')),
+            DropdownMenuItem(value: 'Grado', child: Text('Grado')),
+          ],
+          onChanged: (value) => setState(() => _mill = value ?? 'Valiant'),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _rawText,
+          minLines: 4,
+          maxLines: 8,
+          decoration: const InputDecoration(
+            labelText: 'On-device OCR text',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        FilledButton.icon(
+          onPressed: _busy ? null : _captureAndExtract,
+          icon: const Icon(Icons.document_scanner),
+          label: const Text('Capture and extract'),
+        ),
+        if (_busy) const LinearProgressIndicator(),
+        if (_error != null) Text(_error!, style: const TextStyle(color: Colors.red)),
+        if (_message != null) Text(_message!, style: const TextStyle(color: Colors.green)),
+        const SizedBox(height: 16),
+        for (final job in _jobs)
+          Card(
+            child: ListTile(
+              title: Text(job['status']?.toString() ?? 'UNKNOWN'),
+              subtitle: Text(job['original_filename']?.toString() ?? 'Document'),
+              onTap: () => _reviewJob(Map<String, dynamic>.from(job as Map)),
+            ),
+          ),
+      ],
+    ),
   );
 }
 
