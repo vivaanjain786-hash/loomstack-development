@@ -1,63 +1,21 @@
-# Migration policy
+﻿# Migration tracking and deployment
 
-The Neon validation branch already contains a substantial schema. Never target the
-parent development branch or production. Do not generate an initial migration from
-scratch and apply it to an existing database.
+## Authoritative status mechanism
 
-Before migrations:
-1. Verify the live Neon project, branch, database and database role before any catalog query.
-2. Export/inspect the live validation schema.
-3. Compare every table, constraint, index, trigger, function, grant and RLS policy with the canonical ERD and DB-00.
-4. Create a reviewed baseline strategy for existing databases.
-5. Test the migration chain against a fresh disposable PostgreSQL database.
-6. Recompute and record checksums from committed migration source files.
+For the existing Neon validation database, `public.schema_migrations` is the authoritative record of applied migrations. It is the only populated migration ledger on that branch. Alembic has no `alembic_version` table, and its online environment intentionally rejects the database while the legacy baseline is unreconciled. Do not treat Alembic repository files as applied state.
 
-Alembic is the migration orchestrator. PostgreSQL-specific RLS policies, functions,
-triggers and grants should be maintained as explicit, version-controlled SQL within
-Alembic revisions or a rigorously coordinated SQL migration set. There must be only
-one ordered migration history.
+The ledger contains four older rows (`0001_db01_foundation` through `0004_db02_db09_integrity_hardening`). Their source files are absent from this repository and the first row has a placeholder checksum. Preserve those rows; do not rewrite or delete them. Their historical source checksums cannot currently be independently verified, but the ledger entries remain the database's recorded state.
 
-## Validation target and database roles
+The repository Alembic revisions `20261226_01` through `20261226_05` are **not applied** on `loomstack-rls-validation`: read-only catalog checks found their expected columns and tables absent. Do not stamp them or create an Alembic baseline that implies otherwise. Alembic remains disabled by the legacy-history guard until a separate canonical baseline reconciliation is completed.
 
-Online Alembic execution must use `LOOMSTACK_VALIDATION_DATABASE_URL`; generic
-`DATABASE_URL` is never a fallback. The URL must select database `neondb` and its
-username must match the explicitly configured `LOOMSTACK_VALIDATION_MIGRATION_ROLE`.
-Before any revision runs, the connection must report project
-`round-sunset-88148264`, branch `br-wandering-bar-bio3699x`, database `neondb`, and
-matching `current_user`/`session_user`. Missing or mismatched Neon metadata fails closed.
-Offline Alembic execution is disabled because it cannot verify the live branch.
+Version-controlled SQL changes for this validation branch are applied and recorded through `scripts/reconcile_neon_migration_history.py`. The script verifies project, branch, database, role, source checksum and post-migration schema, and writes DDL and its ledger row in one transaction. A previously applied migration is recorded only after its live schema is verified. A matching ledger row is a no-op; a checksum mismatch fails closed. Do not insert ledger rows manually or mark unverified migrations applied.
 
-Live inspection on 2026-12-26 confirmed that the validation branch has only
-`neondb_owner` and `loomstack_app`; no dedicated migration role is provisioned.
-`neondb_owner` has `BYPASSRLS`, role/database creation and schema DDL privileges.
-`loomstack_app` is the restricted runtime role and must not be used as migration
-authority. Both roles are rejected by the target guard. Do not work around this
-guard with Neon owner credentials.
+## Validation target and roles
 
-The approved migration role must be a dedicated login role, match both the URL user and
-the live `current_user`/`session_user`, and have `rolsuper = false` and
-`rolbypassrls = false`. It must not be able to create roles or databases. Grant only the
-capabilities required by the reviewed revision set: connect to `neondb`; use the
-target schema; create/maintain the Alembic version table; and ownership or tightly
-controlled owner-role membership for only those existing objects whose policies,
-RLS flags, triggers, constraints, or grants the revisions must change. PostgreSQL
-requires object ownership (or equivalent controlled ownership authority) for many
-such DDL changes; ordinary DML grants are insufficient. Do not grant broad ownership,
-superuser, `BYPASSRLS`, or extension-install privileges as a shortcut. Confirm exact
-object ownership and required privileges from the current catalog export, then obtain
-explicit role approval before provisioning or use.
+Target: project `round-sunset-88148264`, branch `br-wandering-bar-bio3699x` (`loomstack-rls-validation`), database `neondb`. `LOOMSTACK_VALIDATION_PROVISION_DATABASE_URL` is used only by explicit migration/key/fixture scripts, which verify Neon metadata before writes. Normal `DATABASE_URL` and `LOOMSTACK_VALIDATION_DATABASE_URL` remain on `loomstack_app`; all RLS and business access tests run as that restricted role. Never route normal Flask queries or tests through the privileged URL.
 
-A successful connection alone is not proof of branch identity. Do not run a revision
-until the project, branch and database identity query passes. Do not stamp, replay,
-adopt, or create migration history until the validation-branch catalog and existing
-history have been reconciled and a baseline strategy approved.
+These scripts do not create roles or change grants and must not target `loomstack-development` or production. Keep `loomstack_app` non-superuser with `BYPASSRLS=false` and without access to the private signing-key table.
 
-## Live reconciliation (2026-12-26)
+## Current validation-branch entries
 
-The validation branch has 84 public tables, all with RLS enabled but none forced,
-29 policies across 25 tables, four legacy `schema_migrations` rows, and no
-`alembic_version`. The first legacy checksum is a placeholder and source files for
-the four legacy revisions are absent. Repository revisions `20261226_01` through
-`20261226_05` have not been reconciled or applied. The full object comparison,
-security findings, per-check statuses, and exact blockers are recorded in
-`docs/NEON_RECONCILIATION_REPORT.md`. No development or production writes were made.
+The signed transaction-context/customer-account RLS SQL was applied after approval, verified against the live schema, and recorded in `schema_migrations`. The tenant-membership policy amendment is recorded only after its policies are applied and verified. See [`NEON_RLS_SECURITY_REMEDIATION.md`](../../docs/NEON_RLS_SECURITY_REMEDIATION.md) for current checksums, test results and remaining Alembic baseline work.

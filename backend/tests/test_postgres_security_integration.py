@@ -31,6 +31,7 @@ RLS_FIXTURE_FIELDS = (
     "other_account_id",
     "revoked_user_id",
     "revoked_account_id",
+    "no_tenant_user_id",
 )
 if os.getenv("LOOMSTACK_RUN_POSTGRES_INTEGRATION") == "1":
     if not VALIDATION_DATABASE_URL:
@@ -364,3 +365,108 @@ def test_postgres_revoked_customer_membership_denies_account_access(postgres_eng
         ).scalar_one_or_none()
 
     assert account is None
+
+
+def _customer_account_write_policy_expression(connection, policy_name, expression_column):
+    expression = connection.execute(
+        text(
+            """
+            SELECT qual, with_check
+            FROM pg_policies
+            WHERE schemaname = 'public'
+              AND tablename = 'customer_company_account'
+              AND policyname = :policy_name
+            """
+        ),
+        {"policy_name": policy_name},
+    ).mappings().one()[expression_column]
+    assert expression
+    return expression
+
+
+def _evaluate_customer_account_write_policy(connection, expression, company_id):
+    return connection.execute(
+        text(
+            "SELECT ("
+            + expression
+            + ") FROM (SELECT CAST(:company_id AS UUID) AS company_id) "
+            "AS customer_company_account"
+        ),
+        {"company_id": company_id},
+    ).scalar_one()
+
+
+def test_postgres_customer_account_write_policy_allows_active_company_and_tenant_member(
+    postgres_engine,
+):
+    fixture_ids = _fixture_ids("user_id", "tenant_id", "company_id")
+    with postgres_engine.connect() as connection, connection.begin():
+        _set_signed_context(
+            connection,
+            user_id=fixture_ids["user_id"],
+            tenant_id=fixture_ids["tenant_id"],
+            company_id=fixture_ids["company_id"],
+            customer_account_id="",
+            principal_type="internal",
+        )
+        insert_check = _customer_account_write_policy_expression(
+            connection, "customer_company_account_internal_insert", "with_check"
+        )
+        update_using = _customer_account_write_policy_expression(
+            connection, "customer_company_account_internal_update", "qual"
+        )
+        update_check = _customer_account_write_policy_expression(
+            connection, "customer_company_account_internal_update", "with_check"
+        )
+
+        assert _evaluate_customer_account_write_policy(
+            connection, insert_check, fixture_ids["company_id"]
+        )
+        assert _evaluate_customer_account_write_policy(
+            connection, update_using, fixture_ids["company_id"]
+        )
+        assert _evaluate_customer_account_write_policy(
+            connection, update_check, fixture_ids["company_id"]
+        )
+
+
+def test_postgres_customer_account_write_policy_denies_company_member_without_tenant_access(
+    postgres_engine,
+):
+    fixture_ids = _fixture_ids(
+        "no_tenant_user_id", "tenant_id", "company_id"
+    )
+    with postgres_engine.connect() as connection, connection.begin():
+        _set_signed_context(
+            connection,
+            user_id=fixture_ids["no_tenant_user_id"],
+            tenant_id=fixture_ids["tenant_id"],
+            company_id=fixture_ids["company_id"],
+            customer_account_id="",
+            principal_type="internal",
+        )
+        insert_check = _customer_account_write_policy_expression(
+            connection, "customer_company_account_internal_insert", "with_check"
+        )
+        update_using = _customer_account_write_policy_expression(
+            connection, "customer_company_account_internal_update", "qual"
+        )
+        update_check = _customer_account_write_policy_expression(
+            connection, "customer_company_account_internal_update", "with_check"
+        )
+        company = connection.execute(
+            text("SELECT company_id FROM public.company WHERE company_id=:company_id"),
+            {"company_id": fixture_ids["company_id"]},
+        ).scalar_one_or_none()
+
+        assert not _evaluate_customer_account_write_policy(
+            connection, insert_check, fixture_ids["company_id"]
+        )
+        assert not _evaluate_customer_account_write_policy(
+            connection, update_using, fixture_ids["company_id"]
+        )
+        assert not _evaluate_customer_account_write_policy(
+            connection, update_check, fixture_ids["company_id"]
+        )
+
+    assert company is None

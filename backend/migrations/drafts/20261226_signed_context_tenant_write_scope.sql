@@ -1,4 +1,4 @@
--- REVIEW DRAFT ONLY. Do not execute without approval.
+-- Applied to loomstack-rls-validation on 2026-12-26 under the final reconciliation request.
 -- Target: round-sunset-88148264 / br-wandering-bar-bio3699x / neondb.
 -- Supplements 20261226_signed_context_customer_rls.sql with tenant membership
 -- checks for internal insert/update policy paths.
