@@ -312,6 +312,8 @@ class _DashboardPageState extends State<DashboardPage> {
                     MaterialPageRoute(
                       builder: (_) => module['label'] == 'Sales orders'
                           ? SalesWorkflowPage(api: widget.api)
+                          : module['label'] == 'Procurement'
+                              ? MobileProcurementPage(api: widget.api)
                           : module['label'] == 'Receiving'
                               ? ReceivingWorkflowPage(api: widget.api)
                               : module['label'] == 'Dispatch'
@@ -328,6 +330,109 @@ class _DashboardPageState extends State<DashboardPage> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class MobileProcurementPage extends StatefulWidget {
+  const MobileProcurementPage({required this.api, super.key});
+  final LoomStackApi api;
+  @override
+  State<MobileProcurementPage> createState() => _MobileProcurementPageState();
+}
+
+class _MobileProcurementPageState extends State<MobileProcurementPage> {
+  List<dynamic> _mills = [];
+  List<dynamic> _suppliers = [];
+  List<dynamic> _designs = [];
+  List<dynamic> _orders = [];
+  String? _millId;
+  String? _supplierId;
+  String? _designId;
+  String _unit = 'TAKA';
+  final _poNumber = TextEditingController();
+  final _quantity = TextEditingController(text: '1');
+  final _description = TextEditingController();
+  final _rate = TextEditingController(text: '0');
+  String? _error;
+  String? _message;
+  bool _busy = false;
+
+  @override
+  void initState() { super.initState(); _load(); }
+  @override
+  void dispose() { _poNumber.dispose(); _quantity.dispose(); _description.dispose(); _rate.dispose(); super.dispose(); }
+
+  Future<void> _load() async {
+    try {
+      final result = await Future.wait([
+        widget.api.getList('mills'), widget.api.getList('suppliers'),
+        widget.api.getList('catalogue/designs'), widget.api.getList('procurement/orders'),
+      ]);
+      if (mounted) setState(() { _mills = result[0]; _suppliers = result[1]; _designs = result[2]; _orders = result[3]; });
+    } catch (error) { if (mounted) setState(() => _error = error.toString()); }
+  }
+
+  Future<void> _create() async {
+    final mill = _mills.cast<Map>().where((row) => row['mill_id']?.toString() == _millId).firstOrNull;
+    final design = _designs.cast<Map>().where((row) => row['design_id']?.toString() == _designId).firstOrNull;
+    final qty = double.tryParse(_quantity.text);
+    final rate = double.tryParse(_rate.text) ?? 0;
+    if (mill == null || design == null || _supplierId == null || _poNumber.text.trim().isEmpty || qty == null || qty <= 0 || _description.text.trim().isEmpty) {
+      setState(() => _error = 'Mill, supplier, canonical design, PO number, description and positive quantity are required.'); return;
+    }
+    if ((_unit == 'TAKA' || _unit == 'ROLL') && qty != qty.roundToDouble()) {
+      setState(() => _error = 'Taka and roll quantities must be whole counts.'); return;
+    }
+    final line = <String, dynamic>{'design_id': _designId, 'raw_description': _description.text.trim(), 'unit_code': _unit, 'rate': rate};
+    if (_unit == 'TAKA') line['requested_taka_count'] = qty.toInt();
+    if (_unit == 'ROLL') line['requested_roll_count'] = qty.toInt();
+    if (_unit == 'METRE') line['requested_metres'] = qty;
+    setState(() { _busy = true; _error = null; _message = null; });
+    try {
+      final result = await widget.api.post('procurement/orders', {
+        'mill_id': _millId, 'supplier_id': _supplierId,
+        'po_number': _poNumber.text.trim(), 'lines': [line],
+      }, idempotencyKey: const Uuid().v4());
+      setState(() => _message = 'Purchase order ${result['po_number']} saved as ${result['status']}.');
+      await _load();
+    } catch (error) { if (mounted) setState(() => _error = error.toString()); }
+    finally { if (mounted) setState(() => _busy = false); }
+  }
+
+  Future<void> _approve(String id) async {
+    setState(() => _busy = true);
+    try { await widget.api.post('procurement/orders/$id/approve', {}, idempotencyKey: const Uuid().v4()); await _load(); }
+    catch (error) { if (mounted) setState(() => _error = error.toString()); }
+    finally { if (mounted) setState(() => _busy = false); }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selectedMill = _mills.where((row) => row['mill_id']?.toString() == _millId).firstOrNull;
+    final millName = selectedMill?['mill_name']?.toString() ?? '';
+    final canPurchase = !{'Cadini', 'Jtex'}.contains(millName);
+    final availableSuppliers = millName == 'Raymond'
+        ? _suppliers.where((row) => row['supplier_name'] == 'Modern Creation').toList()
+        : _suppliers;
+    final availableDesigns = _designs.where((row) => row['mill_name'] == millName).toList();
+    return Scaffold(appBar: AppBar(title: const Text('Mill purchase orders')),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        DropdownButtonFormField<String>(initialValue: _millId, decoration: const InputDecoration(labelText: 'Mill'), items: _mills.map((row) => DropdownMenuItem<String>(value: row['mill_id']?.toString(), enabled: !{'Cadini', 'Jtex'}.contains(row['mill_name']), child: Text('${row['mill_name']}${{'Cadini', 'Jtex'}.contains(row['mill_name']) ? ' · existing stock only' : ''}'))).toList(), onChanged: (value) => setState(() { _millId = value; _supplierId = null; _designId = null; })),
+        DropdownButtonFormField<String>(initialValue: _supplierId, decoration: const InputDecoration(labelText: 'Supplier'), items: availableSuppliers.map((row) => DropdownMenuItem<String>(value: row['supplier_id']?.toString(), child: Text(row['supplier_name'].toString()))).toList(), onChanged: (value) => setState(() => _supplierId = value)),
+        DropdownButtonFormField<String>(initialValue: _designId, decoration: const InputDecoration(labelText: 'Canonical mill design'), items: availableDesigns.map((row) => DropdownMenuItem<String>(value: row['design_id']?.toString(), child: Text('${row['design_number'] ?? row['design_name']} · ${row['quality_name']}'))).toList(), onChanged: (value) => setState(() => _designId = value)),
+        TextField(controller: _poNumber, decoration: const InputDecoration(labelText: 'PO number')),
+        TextField(controller: _description, decoration: const InputDecoration(labelText: 'Fabric quality and shade description')),
+        DropdownButtonFormField<String>(initialValue: _unit, decoration: const InputDecoration(labelText: 'Quantity basis'), items: const [DropdownMenuItem(value: 'TAKA', child: Text('Taka')), DropdownMenuItem(value: 'ROLL', child: Text('Roll')), DropdownMenuItem(value: 'METRE', child: Text('Metres'))], onChanged: (value) => setState(() => _unit = value ?? 'TAKA')),
+        TextField(controller: _quantity, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Quantity')),
+        TextField(controller: _rate, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Rate')),
+        const SizedBox(height: 12), FilledButton(onPressed: _busy || !canPurchase ? null : _create, child: const Text('Create mill purchase order')),
+        if (!canPurchase) const Text('New purchases are disabled for this mill; existing stock remains available.'),
+        if (_error != null) Text(_error!, style: const TextStyle(color: Colors.red)),
+        if (_message != null) Text(_message!),
+        const Divider(height: 32), const Text('Purchase orders'),
+        for (final row in _orders) ListTile(title: Text('${row['po_number']} · ${row['status']}'), subtitle: Text(row['po_id'].toString()), trailing: row['status'] == 'DRAFT' ? IconButton(onPressed: _busy ? null : () => _approve(row['po_id'].toString()), icon: const Icon(Icons.check_circle_outline)) : null),
+      ]),
     );
   }
 }
