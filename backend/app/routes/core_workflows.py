@@ -5,6 +5,7 @@ from uuid import uuid4
 from flask import Blueprint, jsonify, request
 from sqlalchemy import text
 
+from app.domain.accounting_repository import post_customer_payment
 from app.domain.business_rules import financial_year, round_up
 from app.security.idempotency import claim_business_event
 from app.security.tenant_context import (
@@ -342,11 +343,13 @@ def create_payment():
                 "allocated_at": now,
             },
         )
+    accounting_status = post_customer_payment(connection, context.company_id, receipt_id)
     return jsonify(
         {
             "payment_receipt_id": str(receipt_id),
             "amount": str(round_up(amount)),
             "allocated": str(round_up(allocated_total)),
+            "accounting_status": accounting_status,
         }
     ), 201
 

@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import text
 
+from app.domain.accounting_repository import post_sales_invoice
 from app.domain.business_rules import (
     financial_year,
     gst_tax_split,
@@ -2082,12 +2083,14 @@ def issue_invoice():
             "invoice_id": invoice_id,
         },
     )
+    accounting_status = post_sales_invoice(connection, context.company_id, invoice_id)
     return jsonify(
         {
             "invoice_id": str(invoice_id),
             "invoice_number": invoice_number,
             "financial_year": fy,
             "grand_total": str(grand_total),
+            "accounting_status": accounting_status,
         }
     ), 201
 
