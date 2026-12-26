@@ -73,4 +73,6 @@ def upgrade():
 
 
 def downgrade():
-    raise RuntimeError("Accounting journals are business records and cannot be removed by downgrade.")
+    raise RuntimeError(
+        "Accounting journals are business records and cannot be removed by downgrade."
+    )

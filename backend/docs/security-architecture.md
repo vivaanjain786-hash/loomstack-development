@@ -43,13 +43,12 @@ metadata. The health blueprint is the only existing API. Alembic has
 `target_metadata = None` and the repository intentionally does not generate
 database schema from guessed models.
 
-The checked-in database inventory describes 82 RLS-enabled public tables and
-the `loomstack_app` login role (`rolsuper = false`, `rolbypassrls = false`).
-During this review, a read-only query as `loomstack_app` confirmed 82
-RLS-enabled public tables, **zero RLS policies**, and no tenant-named tables or
-`tenant_id` columns. The schema contains `app_user`, `user_company_access`,
-`user_role`, and customer portal membership tables; `company` has no
-`tenant_id`.
+The latest read-only Neon connector inspection on 2026-12-26 found 84 RLS-enabled
+public tables, no forced RLS, and 29 policies across 25 tables. 59 tables have no
+policy. The runtime role is a non-superuser and non-`BYPASSRLS` login. The current
+validation schema includes `tenant` and `tenant_user_access` and `company.tenant_id`;
+the earlier checked-in inventory and tenant statements below are stale. See
+`docs/NEON_RECONCILIATION_REPORT.md` for the live results.
 
 ## Authentication flow
 
@@ -83,11 +82,10 @@ that the company belongs to that tenant and that the user has active tenant
 membership. Missing tenant validation configuration denies access with a
 service-unavailable response.
 
-**Integration dependency:** the checked-in/live schema inventory has no tenant
-or tenant-membership records and no `tenant_id` on `company`. Therefore no
-correct tenant membership implementation can be derived from this schema.
-The deployment must provide/reconcile tenant schema and a validator before
-internal protected routes can be enabled. No migration or database policy is
+**Integration dependency:** live validation schema includes tenant and tenant
+membership records, but their canonical DB-00/ERD-01 definition and the schema
+comparison with the parent branch are unresolved. Reconcile the model and live
+constraints before enabling tenant routes. No migration or database policy is
 created by this implementation.
 
 ## Customer portal authorization
@@ -255,8 +253,9 @@ account-scoped predicate based on
 `customer_account_id` require an explicit relationship predicate to the
 account-owned parent. Policies must distinguish internal and customer
 principals and must default-deny when settings are missing. The application
-cannot enforce this at the database layer while the inventory shows zero RLS
-policies.
+cannot establish a cryptographically trusted user identity at the database layer
+while policies depend on caller-settable custom GUC values. The current 29-policy
+coverage is also incomplete; 59 RLS-enabled tables have no policies.
 
 For example, the inspected `sales_invoice` table has both `company_id` and
 `customer_account_id`. A read policy for that table must not grant customer

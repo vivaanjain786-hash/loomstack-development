@@ -5,6 +5,8 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool, text
 
 from migrations.target_guard import (
+    RECONCILED_LEGACY_BASELINE_REVISION,
+    assert_legacy_history_reconciled,
     assert_validation_role,
     assert_validation_target,
     get_validation_database_url,
@@ -70,6 +72,13 @@ def run_migrations_online():
             is_superuser=target["is_superuser"],
             bypasses_rls=target["bypasses_rls"],
             expected_role=migration_role,
+        )
+        legacy_history_exists = connection.execute(
+            text("SELECT to_regclass('public.schema_migrations') IS NOT NULL")
+        ).scalar_one()
+        assert_legacy_history_reconciled(
+            legacy_history_exists=legacy_history_exists,
+            adopted_baseline_revision=RECONCILED_LEGACY_BASELINE_REVISION,
         )
         context.configure(
             connection=connection,

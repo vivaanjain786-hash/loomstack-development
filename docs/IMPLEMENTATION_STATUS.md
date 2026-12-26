@@ -40,14 +40,17 @@
 - Flutter login, company selection, dashboard and searchable live API module lists.
 - Secret-authenticated WhatsApp and Gmail webhook handlers.
 - Mock outbox processor for provider integration retries.
+- Read-only reconciliation of the live Neon validation branch.
+- Migration guard rejects the owner and runtime roles as migration authorities.
 
 ## Verified
 
-- Backend: 84 passed, 7 skipped (real Neon tests require explicitly enabled validation settings).
+- Backend: 113 passed, 7 skipped (live Neon integration requires the guarded validation connection and reconciled baseline).
 - Ruff: passed.
 - Web: production build passed.
 - Web lint: passed.
 - Git: baseline commit and core-workflow milestone committed.
+- Neon catalog identity and migration-history inspection passed; no live schema writes were made.
 
 ## Remaining
 
@@ -59,3 +62,7 @@
 - Complete Flutter catalogue/scanning/offline workflows.
 - Complete web catalogue, portal, reports and analytics.
 - Live Neon validation, RLS policy hardening and migration reconciliation.
+- Validation branch currently has 84 RLS-enabled tables, 29 policies across 25 tables and no forced RLS.
+- The legacy migration ledger has four rows, including one placeholder checksum; Alembic has no version table and revisions 20261226_01 through 20261226_05 have no approved baseline.
+- Full Neon RLS, Solo/Meghaji, tenant, workflow, concurrency and query-plan tests remain blocked until canonical schema sources and restricted database test/migration roles are available.
+- See `docs/NEON_RECONCILIATION_REPORT.md`, `docs/DATABASE_ARCHITECTURE.md`, `docs/DATABASE_SECURITY.md` and `docs/NEON_DEPLOYMENT.md`.

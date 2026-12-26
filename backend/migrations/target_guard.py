@@ -10,6 +10,10 @@ VALIDATION_MIGRATION_ROLE_ENV = "LOOMSTACK_VALIDATION_MIGRATION_ROLE"
 EXPECTED_NEON_PROJECT_ID = "round-sunset-88148264"
 EXPECTED_NEON_BRANCH_ID = "br-wandering-bar-bio3699x"
 EXPECTED_DATABASE_NAME = "neondb"
+RUNTIME_DATABASE_ROLE = "loomstack_app"
+# Keep unset until the four legacy schema_migrations rows have source/checksum
+# reconciliation and an approved, verified Alembic bridge revision.
+RECONCILED_LEGACY_BASELINE_REVISION: str | None = None
 
 
 def get_validation_database_url(environ: Mapping[str, str]) -> str:
@@ -25,14 +29,18 @@ def get_validation_migration_role(environ: Mapping[str, str]) -> str:
     migration_role = environ.get(VALIDATION_MIGRATION_ROLE_ENV, "").strip()
     if not migration_role:
         raise RuntimeError(f"{VALIDATION_MIGRATION_ROLE_ENV} must be set.")
-    if migration_role == "neondb_owner":
-        raise RuntimeError("neondb_owner is not an approved runtime or migration role.")
+    if migration_role in {"neondb_owner", RUNTIME_DATABASE_ROLE}:
+        raise RuntimeError(
+            "The database owner and runtime role cannot be used as the migration role."
+        )
     return migration_role
 
 
 def validate_validation_url(database_url: str, expected_role: str) -> None:
-    if expected_role == "neondb_owner":
-        raise RuntimeError("neondb_owner is not an approved runtime or migration role.")
+    if expected_role in {"neondb_owner", RUNTIME_DATABASE_ROLE}:
+        raise RuntimeError(
+            "The database owner and runtime role cannot be used as the migration role."
+        )
     try:
         parsed_url = make_url(database_url)
     except ArgumentError:
@@ -70,7 +78,7 @@ def assert_validation_role(
     expected_role: str,
 ) -> None:
     if (
-        expected_role == "neondb_owner"
+        expected_role in {"neondb_owner", RUNTIME_DATABASE_ROLE}
         or current_user != expected_role
         or session_user != expected_role
         or not can_login
@@ -78,3 +86,13 @@ def assert_validation_role(
         or bypasses_rls
     ):
         raise RuntimeError("The connected database role is not the approved restricted role.")
+
+
+def assert_legacy_history_reconciled(
+    *, legacy_history_exists: bool, adopted_baseline_revision: str | None
+) -> None:
+    if legacy_history_exists and not adopted_baseline_revision:
+        raise RuntimeError(
+            "Legacy schema_migrations history exists without a reconciled Alembic "
+            "baseline; refusing to create a second migration history."
+        )

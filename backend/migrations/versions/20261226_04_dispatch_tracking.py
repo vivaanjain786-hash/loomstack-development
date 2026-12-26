@@ -36,7 +36,9 @@ def upgrade():
       company_id UUID NOT NULL REFERENCES public.company(company_id),
       dispatch_id UUID NOT NULL,
       document_id UUID NOT NULL REFERENCES public.document_asset(document_id),
-      document_kind TEXT NOT NULL CHECK (document_kind IN ('DELIVERY_CHALLAN', 'PROOF_OF_DELIVERY', 'OTHER')),
+      document_kind TEXT NOT NULL CHECK (
+        document_kind IN ('DELIVERY_CHALLAN', 'PROOF_OF_DELIVERY', 'OTHER')
+      ),
       attached_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       UNIQUE (company_id, dispatch_id, document_id),
       FOREIGN KEY (company_id, dispatch_id)
@@ -58,4 +60,6 @@ def upgrade():
 
 
 def downgrade():
-    raise RuntimeError("Dispatch and proof-of-delivery records are business records and cannot be removed.")
+    raise RuntimeError(
+        "Dispatch and proof-of-delivery records are business records and cannot be removed."
+    )

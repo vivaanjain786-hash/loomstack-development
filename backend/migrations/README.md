@@ -27,11 +27,12 @@ Before any revision runs, the connection must report project
 matching `current_user`/`session_user`. Missing or mismatched Neon metadata fails closed.
 Offline Alembic execution is disabled because it cannot verify the live branch.
 
-No migration role has been approved or provisioned for this workflow. Do not assume
-`neondb_owner`, `loomstack_app`, or another role. `loomstack_app` is the restricted
-runtime role and must not be used as a migration authority by default; `neondb_owner`
-must never be used as the application runtime role. Wait for explicit approval of the
-validation migration role before configuring it or attempting migration execution.
+Live inspection on 2026-12-26 confirmed that the validation branch has only
+`neondb_owner` and `loomstack_app`; no dedicated migration role is provisioned.
+`neondb_owner` has `BYPASSRLS`, role/database creation and schema DDL privileges.
+`loomstack_app` is the restricted runtime role and must not be used as migration
+authority. Both roles are rejected by the target guard. Do not work around this
+guard with Neon owner credentials.
 
 The approved migration role must be a dedicated login role, match both the URL user and
 the live `current_user`/`session_user`, and have `rolsuper = false` and
@@ -50,3 +51,13 @@ A successful connection alone is not proof of branch identity. Do not run a revi
 until the project, branch and database identity query passes. Do not stamp, replay,
 adopt, or create migration history until the validation-branch catalog and existing
 history have been reconciled and a baseline strategy approved.
+
+## Live reconciliation (2026-12-26)
+
+The validation branch has 84 public tables, all with RLS enabled but none forced,
+29 policies across 25 tables, four legacy `schema_migrations` rows, and no
+`alembic_version`. The first legacy checksum is a placeholder and source files for
+the four legacy revisions are absent. Repository revisions `20261226_01` through
+`20261226_05` have not been reconciled or applied. The full object comparison,
+security findings, per-check statuses, and exact blockers are recorded in
+`docs/NEON_RECONCILIATION_REPORT.md`. No development or production writes were made.

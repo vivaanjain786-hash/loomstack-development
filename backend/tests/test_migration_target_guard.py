@@ -4,6 +4,7 @@ from migrations.target_guard import (
     EXPECTED_DATABASE_NAME,
     EXPECTED_NEON_BRANCH_ID,
     EXPECTED_NEON_PROJECT_ID,
+    assert_legacy_history_reconciled,
     assert_validation_role,
     assert_validation_target,
     get_validation_database_url,
@@ -36,8 +37,10 @@ def test_generic_database_url_cannot_override_explicit_validation_url():
 def test_migration_role_must_be_explicit_and_owner_is_rejected():
     with pytest.raises(RuntimeError, match="LOOMSTACK_VALIDATION_MIGRATION_ROLE"):
         get_validation_migration_role({})
-    with pytest.raises(RuntimeError, match="neondb_owner"):
+    with pytest.raises(RuntimeError, match="database owner"):
         get_validation_migration_role({"LOOMSTACK_VALIDATION_MIGRATION_ROLE": "neondb_owner"})
+    with pytest.raises(RuntimeError, match="runtime role"):
+        get_validation_migration_role({"LOOMSTACK_VALIDATION_MIGRATION_ROLE": "loomstack_app"})
 
 
 @pytest.mark.parametrize(
@@ -47,6 +50,7 @@ def test_migration_role_must_be_explicit_and_owner_is_rejected():
         ("postgresql+psycopg://loomstack_app@branch.example/neondb", "loomstack_migrator"),
         ("not-a-database-url", "loomstack_migrator"),
         ("postgresql+psycopg://neondb_owner@branch.example/neondb", "neondb_owner"),
+        ("postgresql+psycopg://loomstack_app@branch.example/neondb", "loomstack_app"),
     ],
 )
 def test_validation_url_must_match_approved_database_and_migration_role(url, expected_role):
@@ -82,6 +86,28 @@ def test_any_missing_or_mismatched_target_identity_is_rejected(
             branch_id=branch_id,
             database_name=database_name,
         )
+
+
+def test_existing_legacy_history_blocks_a_second_unreconciled_alembic_history():
+    with pytest.raises(RuntimeError, match="second migration history"):
+        assert_legacy_history_reconciled(
+            legacy_history_exists=True,
+            adopted_baseline_revision=None,
+        )
+
+
+def test_fresh_database_without_legacy_history_can_start_alembic_history():
+    assert_legacy_history_reconciled(
+        legacy_history_exists=False,
+        adopted_baseline_revision=None,
+    )
+
+
+def test_reconciled_alembic_baseline_allows_following_revisions():
+    assert_legacy_history_reconciled(
+        legacy_history_exists=True,
+        adopted_baseline_revision="0004_db02_db09_integrity_hardening",
+    )
 
 
 def test_approved_restricted_migration_role_is_accepted():
