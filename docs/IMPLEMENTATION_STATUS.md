@@ -28,6 +28,9 @@
 - Customer return cases, line-level inspection and saleable stock restoration.
 - Credit/debit note draft and approval workflow.
 - Balanced, idempotent accounting journal domain engine for sales invoices.
+- Company chart-of-accounts API and web workflow.
+- Posted journal reversal with idempotent replay protection.
+- Trial-balance API and web reporting.
 - Mock OCR document jobs, mill-specific extraction parsers and human review decisions.
 - Gmail message capture and WhatsApp notification/outbox framework.
 - Barcode resolution across inventory unit codes and canonical sample labels.
@@ -49,7 +52,7 @@
 
 ## Verified
 
-- Backend: 113 passed, 7 skipped (live Neon integration requires the guarded validation connection and reconciled baseline).
+- Backend: 126 passed, 9 skipped (live Neon integration requires the guarded validation connection and reconciled baseline).
 - Ruff: passed.
 - Current security-remediation verification: all seven Neon integration tests passed through `loomstack_app`; full backend suite 121 passed, 7 opt-in Neon tests skipped by default; Ruff passed.
 - Web: production build passed.
