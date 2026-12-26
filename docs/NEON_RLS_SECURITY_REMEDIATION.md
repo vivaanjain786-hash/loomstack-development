@@ -5,10 +5,11 @@
 Target: project `round-sunset-88148264`, branch `loomstack-rls-validation`
 (`br-wandering-bar-bio3699x`), database `neondb`.
 
-The branch was re-identified through Neon before this work. Read-only catalog
-inspection found that the repository's configured connection authenticates as
-`neondb_owner`, which has `BYPASSRLS`; it is therefore rejected by the test
-harness. The existing `loomstack_app` role is login-enabled, non-superuser,
+The branch was re-identified through Neon before this work. The previously
+configured connection authenticated as `neondb_owner`, which has `BYPASSRLS`;
+it was rejected by the test harness. The current `backend/.env` URL has since
+been changed and verified read-only as `loomstack_app` on the target branch.
+The existing `loomstack_app` role is login-enabled, non-superuser,
 does not have `BYPASSRLS`, has no inherited memberships, and owns no public
 objects. Existing CONNECT, public USAGE, and required SELECT grants are present.
 The migration draft does not alter role memberships or table grants.
@@ -144,7 +145,7 @@ It has not been applied and needs separate approval.
 | Signed policy gate | PASSED (36 app policies reference verifier; forged GUC/signature rejected; empty context invalid) |
 | No-context company/account access | PASSED through `loomstack_app` (both visible row counts were zero) |
 | Customer account and portal RLS flags | PASSED (enabled and forced on account, identity, and portal membership tables) |
-| Configured backend URL runtime role | BLOCKED (`neondb_owner`, BYPASSRLS); tests reject it before connecting |
+| Configured backend URL runtime role | PASSED (read-only check: `loomstack_app`, target branch, non-superuser, `BYPASSRLS=false`) |
 | Signed-context and integration-gate local tests | PASSED (8 passed; 7 live tests explicitly skipped) |
 | Seven Neon integration tests | NOT RUN; no app-role URL, signer key, or fixture IDs |
 | Positive company/customer isolation | NOT VERIFIED; no synthetic fixtures and no active signing key |

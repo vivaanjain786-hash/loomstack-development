@@ -43,7 +43,7 @@
 - Read-only reconciliation of the live Neon validation branch.
 - Migration guard rejects the owner and runtime roles as migration authorities.
 - Neon integration tests load `backend/.env`, require explicit opt-in and verify the target before test queries.
-- The URL now resolves to the validation branch, but its selected role mismatches `loomstack_app` and has `BYPASSRLS`; integration tests remain skipped until a restricted runtime URL is configured.
+- Backend `DATABASE_URL` now resolves read-only as `loomstack_app` on `loomstack-rls-validation`; Neon tests still need the context signing key and synthetic fixtures.
 - Signed transaction-context HMAC implementation and fail-closed PostgreSQL verifier/customer-account RLS applied to the validation branch only. The signer key is not provisioned yet; access currently fails closed. See `docs/NEON_RLS_SECURITY_REMEDIATION.md`.
 - Neon integration harness now requires `loomstack_app`, a context signing key, and all 11 synthetic fixture UUID variables when explicitly enabled; missing setup raises a pytest usage error.
 
@@ -51,7 +51,7 @@
 
 - Backend: 113 passed, 7 skipped (live Neon integration requires the guarded validation connection and reconciled baseline).
 - Ruff: passed.
-- Current security-remediation verification: backend 121 passed, 7 skipped; Ruff passed. Signed-context unit tests passed. Live Neon tests were not run because the configured connection uses `neondb_owner` (BYPASSRLS), with no signing key or synthetic fixtures configured.
+- Current security-remediation verification: backend 121 passed, 7 skipped; Ruff passed. Signed-context unit tests passed. The current app-role Neon connection was verified against the validation branch, but integration tests remain blocked by missing signing key and synthetic fixtures.
 - Web: production build passed.
 - Web lint: passed.
 - Git: baseline commit and core-workflow milestone committed.
