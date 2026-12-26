@@ -1,7 +1,7 @@
 import json
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from flask import Blueprint, jsonify, request
 from sqlalchemy import text
@@ -12,6 +12,7 @@ from app.domain.business_rules import (
     invoice_prefix,
     round_up,
 )
+from app.domain.inventory import unit_metres
 from app.domain.procurement import (
     discrepancy_flags,
     purchase_validation_error,
@@ -522,11 +523,10 @@ def create_receipt():
             },
         )
         for unit_type, count in (("TAKA", accepted_taka), ("ROLL", accepted_roll)):
-            for sequence in range(count):
+            for _ in range(count):
                 unit_id = uuid4()
                 internal_code = (
-                    f"{context.company_id.hex[:8]}-{receipt_id.hex[:8]}"
-                    f"-{accepted_units + sequence + 1:06d}"
+                    f"{context.company_id.hex[:8]}-{receipt_id.hex[:8]}-{accepted_units + 1:06d}"
                 )
                 connection.execute(
                     text(
@@ -538,7 +538,7 @@ def create_receipt():
                         VALUES
                           (:unit_id, :company_id, :design_id, :shade_id, :unit_type,
                            :internal_code, :measured_metres, :receipt_line_id,
-                           'QUARANTINE', :created_at)
+                          'QUARANTINED', :created_at)
                         """
                     ),
                     {
@@ -555,7 +555,7 @@ def create_receipt():
                         "created_at": now,
                     },
                 )
-        accepted_units += accepted_taka + accepted_roll
+                accepted_units += 1
     row = (
         connection.execute(
             text(
@@ -582,14 +582,42 @@ def inventory_availability():
         .execute(
             text(
                 """
-            SELECT d.design_id, d.design_number, u.unit_type,
-                   COUNT(*) FILTER (WHERE u.unit_status = 'AVAILABLE') AS available_units,
-                   COUNT(*) FILTER (WHERE u.unit_status = 'RESERVED') AS reserved_units
-            FROM public.inventory_unit u
-            JOIN public.fabric_design d ON d.design_id = u.design_id
-            WHERE u.company_id = :company_id
-            GROUP BY d.design_id, d.design_number, u.unit_type
-            ORDER BY d.design_number
+            WITH unit_balance AS (
+              SELECT unit_id, SUM(taka_delta) AS takas, SUM(roll_delta) AS rolls,
+                     SUM(COALESCE(quantity_metres, 0)) AS metres
+              FROM public.stock_movement
+              WHERE company_id = :company_id AND unit_id IS NOT NULL
+              GROUP BY unit_id
+            ), active_reservations AS (
+              SELECT ru.unit_id, COUNT(*) AS reservation_count
+              FROM public.reservation_unit ru
+              JOIN public.inventory_reservation r USING (reservation_id)
+              WHERE r.company_id = :company_id AND r.status = 'ACTIVE'
+              GROUP BY ru.unit_id
+            )
+            SELECT d.design_id, d.design_number, d.design_name, u.shade_id,
+                   sh.shade_name, u.location_id, loc.location_name, u.unit_type,
+                   SUM(CASE WHEN u.unit_type='TAKA' THEN ub.takas ELSE ub.rolls END)
+                     AS on_hand_units,
+                   SUM(CASE WHEN u.unit_status='RESERVED'
+                            THEN COALESCE(ar.reservation_count, 0) ELSE 0 END) AS reserved_units,
+                   SUM(CASE WHEN u.unit_type='TAKA' THEN ub.takas ELSE ub.rolls END)
+                     - SUM(CASE WHEN u.unit_status='RESERVED'
+                                THEN COALESCE(ar.reservation_count, 0) ELSE 0 END)
+                     AS available_units,
+                   SUM(ub.metres) AS on_hand_metres,
+                   SUM(ub.metres) - SUM(CASE WHEN u.unit_status='RESERVED'
+                                             THEN ub.metres ELSE 0 END) AS available_metres
+            FROM unit_balance ub
+            JOIN public.inventory_unit u ON u.unit_id=ub.unit_id AND u.company_id=:company_id
+            JOIN public.fabric_design d ON d.design_id=u.design_id
+            LEFT JOIN public.fabric_shade sh ON sh.shade_id=u.shade_id
+            LEFT JOIN public.inventory_location loc ON loc.location_id=u.location_id
+            LEFT JOIN active_reservations ar ON ar.unit_id=u.unit_id
+            GROUP BY d.design_id, d.design_number, d.design_name, u.shade_id,
+                     sh.shade_name, u.location_id, loc.location_name, u.unit_type
+            HAVING SUM(CASE WHEN u.unit_type='TAKA' THEN ub.takas ELSE ub.rolls END) > 0
+            ORDER BY d.design_number, sh.shade_name, loc.location_name, u.unit_type
             """
             ),
             {"company_id": company_id},
@@ -597,6 +625,353 @@ def inventory_availability():
         .mappings()
     )
     return jsonify([_row(row) for row in rows])
+
+
+@operations_bp.get("/inventory/movements")
+@require_internal_company(permission=("inventory", "read"))
+def inventory_movements():
+    company_id = get_security_context().company_id
+    limit = min(max(request.args.get("limit", 100, type=int), 1), 500)
+    rows = (
+        get_db_connection()
+        .execute(
+            text("""
+            SELECT m.movement_id, m.company_id, m.unit_id, m.design_id,
+                   d.design_number, d.design_name, u.shade_id, u.location_id,
+                   m.movement_type, m.quantity_metres, m.taka_delta, m.roll_delta,
+                   m.source_type, m.source_id, m.idempotency_key, m.occurred_at,
+                   m.actor_user_id, m.reason
+            FROM public.stock_movement m
+            JOIN public.fabric_design d ON d.design_id=m.design_id
+            LEFT JOIN public.inventory_unit u ON u.unit_id=m.unit_id
+            WHERE m.company_id=:company_id
+            ORDER BY m.occurred_at DESC, m.movement_id DESC
+            LIMIT :limit
+        """),
+            {"company_id": company_id, "limit": limit},
+        )
+        .mappings()
+    )
+    return jsonify([_row(row) for row in rows])
+
+
+@operations_bp.get("/inventory/locations")
+@require_internal_company(permission=("inventory", "read"))
+def inventory_locations():
+    company_id = get_security_context().company_id
+    rows = (
+        get_db_connection()
+        .execute(
+            text("""
+            SELECT location_id, parent_location_id, location_code, location_name, status
+            FROM public.inventory_location WHERE company_id=:company_id
+            ORDER BY location_code
+        """),
+            {"company_id": company_id},
+        )
+        .mappings()
+    )
+    return jsonify([_row(row) for row in rows])
+
+
+@operations_bp.post("/inventory/locations")
+@require_internal_company(permission=("inventory", "write"))
+def create_inventory_location():
+    payload = request.get_json(silent=True) or {}
+    code = str(payload.get("location_code", "")).strip()
+    name = str(payload.get("location_name", "")).strip()
+    if not code or not name:
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "location_code and location_name are required",
+            }
+        ), 400
+    context = get_security_context()
+    parent = payload.get("parent_location_id")
+    if parent is not None:
+        valid_parent = (
+            get_db_connection()
+            .execute(
+                text(
+                    "SELECT 1 FROM public.inventory_location "
+                    "WHERE location_id=:id AND company_id=:company_id AND status='ACTIVE'"
+                ),
+                {"id": parent, "company_id": context.company_id},
+            )
+            .scalar_one_or_none()
+        )
+        if valid_parent is None:
+            return jsonify(
+                error={
+                    "code": "INVALID_PARENT",
+                    "message": "Parent location is outside this company",
+                }
+            ), 409
+    location_id = uuid4()
+    get_db_connection().execute(
+        text("""
+            INSERT INTO public.inventory_location
+              (location_id, company_id, parent_location_id, location_code, location_name, status)
+            VALUES (:id, :company_id, :parent_id, :code, :name, 'ACTIVE')
+        """),
+        {
+            "id": location_id,
+            "company_id": context.company_id,
+            "parent_id": parent,
+            "code": code,
+            "name": name,
+        },
+    )
+    return jsonify(
+        {
+            "location_id": str(location_id),
+            "location_code": code,
+            "location_name": name,
+            "status": "ACTIVE",
+        }
+    ), 201
+
+
+@operations_bp.post("/inventory/adjustments")
+@require_internal_company(permission=("inventory", "write"))
+def adjust_inventory():
+    payload = request.get_json(silent=True) or {}
+    context = get_security_context()
+    key = request.headers.get("Idempotency-Key", "")
+    try:
+        request_key = str(UUID(key))
+    except (ValueError, TypeError, AttributeError):
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    design_id = payload.get("design_id")
+    shade_id = payload.get("shade_id")
+    location_id = payload.get("location_id")
+    unit_type = str(payload.get("unit_type", ""))
+    direction = str(payload.get("direction", "")).upper()
+    quantity = payload.get("quantity_units")
+    reason = str(payload.get("reason", "")).strip()
+    if (
+        not design_id
+        or unit_type not in {"TAKA", "ROLL"}
+        or direction not in {"ADD", "REMOVE"}
+        or not isinstance(quantity, int)
+        or isinstance(quantity, bool)
+        or quantity <= 0
+        or not reason
+    ):
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": (
+                    "design, unit type, direction, positive quantity and reason are required"
+                ),
+            }
+        ), 400
+    connection = get_db_connection()
+    design = connection.execute(
+        text("SELECT design_id FROM public.fabric_design WHERE design_id=:id AND status='ACTIVE'"),
+        {"id": design_id},
+    ).scalar_one_or_none()
+    if design is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Fabric design not found"}), 404
+    if location_id is not None:
+        location = connection.execute(
+            text(
+                "SELECT 1 FROM public.inventory_location "
+                "WHERE location_id=:id AND company_id=:company_id AND status='ACTIVE'"
+            ),
+            {"id": location_id, "company_id": context.company_id},
+        ).scalar_one_or_none()
+        if location is None:
+            return jsonify(
+                error={"code": "INVALID_LOCATION", "message": "Location is outside this company"}
+            ), 409
+    idempotency_key = f"inventory-adjustment:{context.company_id}:{request_key}"
+    prior = (
+        connection.execute(
+            text(
+                "SELECT source_id, source_type, payload FROM public.business_event "
+                "WHERE idempotency_key=:key"
+            ),
+            {"key": idempotency_key},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    request_body = {
+        "design_id": str(design_id),
+        "shade_id": str(shade_id) if shade_id else None,
+        "location_id": str(location_id) if location_id else None,
+        "unit_type": unit_type,
+        "direction": direction,
+        "quantity_units": quantity,
+        "reason": reason,
+    }
+    if prior is not None:
+        if prior["source_type"] != "INVENTORY_ADJUSTMENT" or prior["payload"] != request_body:
+            return jsonify(
+                error={
+                    "code": "IDEMPOTENCY_CONFLICT",
+                    "message": "Key was already used for another adjustment",
+                }
+            ), 409
+        return jsonify(
+            {"adjustment_id": str(prior["source_id"]), "status": "POSTED", "duplicate": True}
+        )
+    adjustment_id = uuid4()
+    inserted_event = connection.execute(
+        text("""
+            INSERT INTO public.business_event
+              (event_id, company_id, event_type, source_type, source_id, occurred_at,
+               correlation_id, idempotency_key, payload)
+            VALUES (:event_id, :company_id, 'INVENTORY_ADJUSTED', 'INVENTORY_ADJUSTMENT',
+                    :source_id, :now, :correlation_id, :key, CAST(:payload AS JSONB))
+            ON CONFLICT (idempotency_key) DO NOTHING
+            RETURNING event_id
+        """),
+        {
+            "event_id": uuid4(),
+            "company_id": context.company_id,
+            "source_id": adjustment_id,
+            "now": datetime.now(UTC),
+            "correlation_id": uuid4(),
+            "key": idempotency_key,
+            "payload": json.dumps(request_body),
+        },
+    ).scalar_one_or_none()
+    if inserted_event is None:
+        prior = (
+            connection.execute(
+                text(
+                    "SELECT source_id, source_type, payload FROM public.business_event "
+                    "WHERE idempotency_key=:key"
+                ),
+                {"key": idempotency_key},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if (
+            prior is None
+            or prior["source_type"] != "INVENTORY_ADJUSTMENT"
+            or prior["payload"] != request_body
+        ):
+            return jsonify(
+                error={
+                    "code": "IDEMPOTENCY_CONFLICT",
+                    "message": "Key was already used for another adjustment",
+                }
+            ), 409
+        return jsonify(
+            {"adjustment_id": str(prior["source_id"]), "status": "POSTED", "duplicate": True}
+        )
+    metres_per_unit = unit_metres(unit_type)
+    if direction == "REMOVE":
+        units = list(
+            connection.execute(
+                text("""
+                SELECT u.unit_id FROM public.inventory_unit u
+                WHERE u.company_id=:company_id AND u.design_id=:design_id
+                  AND (:shade_id IS NULL OR u.shade_id=:shade_id)
+                  AND (:location_id IS NULL OR u.location_id=:location_id)
+                  AND u.unit_type=:unit_type AND u.unit_status='AVAILABLE'
+                  AND (SELECT COALESCE(
+                         SUM(CASE WHEN :unit_type='TAKA'
+                                  THEN m.taka_delta ELSE m.roll_delta END), 0)
+                       FROM public.stock_movement m
+                       WHERE m.unit_id=u.unit_id AND m.company_id=:company_id) > 0
+                ORDER BY u.created_at, u.unit_id
+                LIMIT :quantity FOR UPDATE SKIP LOCKED
+            """),
+                {
+                    "company_id": context.company_id,
+                    "design_id": design_id,
+                    "shade_id": shade_id,
+                    "location_id": location_id,
+                    "unit_type": unit_type,
+                    "quantity": quantity,
+                },
+            ).scalars()
+        )
+        if len(units) != quantity:
+            return jsonify(
+                error={
+                    "code": "INSUFFICIENT_AVAILABLE_STOCK",
+                    "message": "Adjustment would make stock negative or remove reserved stock",
+                }
+            ), 409
+    else:
+        units = [uuid4() for _ in range(quantity)]
+    for index, unit_id in enumerate(units):
+        if direction == "ADD":
+            connection.execute(
+                text("""
+                    INSERT INTO public.inventory_unit
+                      (unit_id, company_id, design_id, shade_id, unit_type, internal_code,
+                       measured_metres, location_id, source_receipt_line_id,
+                       unit_status, created_at)
+                    VALUES (:unit_id, :company_id, :design_id, :shade_id, :unit_type,
+                            :internal_code, :metres, :location_id, NULL, 'AVAILABLE', :now)
+                """),
+                {
+                    "unit_id": unit_id,
+                    "company_id": context.company_id,
+                    "design_id": design_id,
+                    "shade_id": shade_id,
+                    "unit_type": unit_type,
+                    "internal_code": f"ADJ-{adjustment_id.hex[:12]}-{index + 1:04d}",
+                    "metres": metres_per_unit,
+                    "location_id": location_id,
+                    "now": datetime.now(UTC),
+                },
+            )
+        else:
+            connection.execute(
+                text(
+                    "UPDATE public.inventory_unit SET unit_status='WRITTEN_OFF' "
+                    "WHERE unit_id=:unit_id AND company_id=:company_id "
+                    "AND unit_status='AVAILABLE'"
+                ),
+                {"unit_id": unit_id, "company_id": context.company_id},
+            )
+        delta = 1 if direction == "ADD" else -1
+        connection.execute(
+            text("""
+                INSERT INTO public.stock_movement
+                  (movement_id, company_id, unit_id, design_id, movement_type,
+                   quantity_metres, taka_delta, roll_delta, source_type, source_id,
+                   idempotency_key, occurred_at, actor_user_id, reason)
+                VALUES (:movement_id, :company_id, :unit_id, :design_id, :movement_type,
+                        :metres, :taka_delta, :roll_delta, 'INVENTORY_ADJUSTMENT', :source_id,
+                        :idempotency_key, :now, :actor_id, :reason)
+            """),
+            {
+                "movement_id": uuid4(),
+                "company_id": context.company_id,
+                "unit_id": unit_id,
+                "design_id": design_id,
+                "movement_type": "ADJUSTMENT_IN" if delta > 0 else "ADJUSTMENT_OUT",
+                "metres": metres_per_unit * delta,
+                "taka_delta": delta if unit_type == "TAKA" else 0,
+                "roll_delta": delta if unit_type == "ROLL" else 0,
+                "source_id": adjustment_id,
+                "idempotency_key": f"{idempotency_key}:{index}",
+                "now": datetime.now(UTC),
+                "actor_id": context.user_id,
+                "reason": reason,
+            },
+        )
+    return jsonify(
+        {
+            "adjustment_id": str(adjustment_id),
+            "status": "POSTED",
+            "direction": direction,
+            "quantity_units": quantity,
+            "quantity_metres": str(metres_per_unit * quantity),
+        }
+    ), 201
 
 
 @operations_bp.get("/sales/orders")
@@ -761,6 +1136,10 @@ def approve_sales_order(order_id):
     )
     if order is None:
         return jsonify(error={"code": "NOT_FOUND", "message": "Sales order not found"}), 404
+    if order["status"] != "DRAFT":
+        return jsonify(
+            error={"code": "INVALID_STATUS", "message": "Only draft orders can be approved"}
+        ), 409
 
     now = datetime.now(UTC)
     version = connection.execute(
@@ -804,10 +1183,12 @@ def approve_sales_order(order_id):
         },
     )
     reserved = 0
+    reserved_metres = Decimal("0")
     lines = connection.execute(
         text(
             """
-            SELECT order_line_id, design_id, shade_id, ordered_taka_count, ordered_roll_count
+            SELECT order_line_id, design_id, shade_id, ordered_metres,
+                   ordered_taka_count, ordered_roll_count
             FROM public.sales_order_line
             WHERE order_version_id = :version_id
             """
@@ -815,28 +1196,79 @@ def approve_sales_order(order_id):
         {"version_id": version},
     ).mappings()
     for line in lines:
-        needed = int(line["ordered_taka_count"] or 0) + int(line["ordered_roll_count"] or 0)
-        units = connection.execute(
-            text(
-                """
-                SELECT unit_id
-                FROM public.inventory_unit
-                WHERE company_id = :company_id
-                  AND design_id = :design_id
-                  AND (:shade_id IS NULL OR shade_id = :shade_id)
-                  AND unit_status = 'AVAILABLE'
-                ORDER BY created_at
-                LIMIT :needed
-                """
-            ),
-            {
-                "company_id": context.company_id,
-                "design_id": line["design_id"],
-                "shade_id": line["shade_id"],
-                "needed": needed,
-            },
-        ).scalars()
-        for unit_id in units:
+        needed_takas = int(line["ordered_taka_count"] or 0)
+        needed_rolls = int(line["ordered_roll_count"] or 0)
+        required_metres = Decimal(str(line["ordered_metres"] or 0))
+        selected_units = []
+        for unit_type, needed in (("TAKA", needed_takas), ("ROLL", needed_rolls)):
+            if not needed:
+                continue
+            typed_units = list(
+                connection.execute(
+                    text("""
+                    SELECT unit_id, measured_metres FROM public.inventory_unit
+                    WHERE company_id=:company_id AND design_id=:design_id
+                      AND (:shade_id IS NULL OR shade_id=:shade_id)
+                      AND unit_type=:unit_type AND unit_status='AVAILABLE'
+                    ORDER BY created_at, unit_id
+                    LIMIT :needed FOR UPDATE SKIP LOCKED
+                """),
+                    {
+                        "company_id": context.company_id,
+                        "design_id": line["design_id"],
+                        "shade_id": line["shade_id"],
+                        "unit_type": unit_type,
+                        "needed": needed,
+                    },
+                ).mappings()
+            )
+            if len(typed_units) != needed:
+                return jsonify(
+                    error={
+                        "code": "INSUFFICIENT_STOCK",
+                        "message": (
+                            "Order cannot be approved without reserving every requested "
+                            "taka and roll"
+                        ),
+                    }
+                ), 409
+            selected_units.extend(typed_units)
+        if needed_takas == 0 and needed_rolls == 0 and required_metres > 0:
+            metre_units = list(
+                connection.execute(
+                    text("""
+                    SELECT unit_id, measured_metres FROM public.inventory_unit
+                    WHERE company_id=:company_id AND design_id=:design_id
+                      AND (:shade_id IS NULL OR shade_id=:shade_id)
+                      AND unit_status='AVAILABLE'
+                    ORDER BY created_at, unit_id
+                    FOR UPDATE SKIP LOCKED
+                """),
+                    {
+                        "company_id": context.company_id,
+                        "design_id": line["design_id"],
+                        "shade_id": line["shade_id"],
+                    },
+                ).mappings()
+            )
+            selected_units = []
+            line_metres = Decimal("0")
+            for candidate in metre_units:
+                selected_units.append(candidate)
+                line_metres += Decimal(str(candidate["measured_metres"] or 0))
+                if line_metres >= required_metres:
+                    break
+            if line_metres < required_metres:
+                return jsonify(
+                    error={
+                        "code": "INSUFFICIENT_STOCK",
+                        "message": (
+                            "Order cannot be approved without reserving the requested metres"
+                        ),
+                    }
+                ), 409
+        for selected in selected_units:
+            unit_id = selected["unit_id"]
             connection.execute(
                 text(
                     """
@@ -857,12 +1289,21 @@ def approve_sales_order(order_id):
                 {"unit_id": unit_id},
             )
             reserved += 1
+            reserved_metres += Decimal(str(selected["measured_metres"] or 0))
     connection.execute(
-        text("UPDATE public.sales_order SET status = 'APPROVED' WHERE sales_order_id = :order_id"),
-        {"order_id": order_id},
+        text(
+            "UPDATE public.sales_order SET status = 'APPROVED' "
+            "WHERE sales_order_id = :order_id AND company_id=:company_id"
+        ),
+        {"order_id": order_id, "company_id": context.company_id},
     )
     return jsonify(
-        {"sales_order_id": str(order_id), "status": "APPROVED", "reserved_units": reserved}
+        {
+            "sales_order_id": str(order_id),
+            "status": "APPROVED",
+            "reserved_units": reserved,
+            "reserved_metres": str(reserved_metres),
+        }
     )
 
 

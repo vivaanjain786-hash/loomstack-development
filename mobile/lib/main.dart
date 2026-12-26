@@ -1,5 +1,6 @@
 // ignore: deprecated_member_use -- keep compatibility with Flutter stable material widgets.
 import 'package:flutter/material.dart';
+import 'package:uuid/uuid.dart';
 
 import 'api_client.dart';
 import 'storage_service.dart';
@@ -217,6 +218,11 @@ class _DashboardPageState extends State<DashboardPage> {
         'label': 'Receiving',
         'endpoint': 'inventory/availability',
         'title': 'Inventory availability',
+      },
+      {
+        'label': 'Inventory ledger',
+        'endpoint': 'inventory/movements',
+        'title': 'Stock movement ledger',
       },
       {
         'label': 'Sales orders',
@@ -516,6 +522,141 @@ class _ApiListPageState extends State<ApiListPage> {
           ),
         ],
       ),
+      floatingActionButton: widget.endpoint == 'inventory/availability'
+          ? FloatingActionButton.extended(
+              onPressed: _adjustStock,
+              icon: const Icon(Icons.tune),
+              label: const Text('Adjust stock'),
+            )
+          : null,
     );
+  }
+
+  Future<void> _adjustStock() async {
+    List<dynamic> designs;
+    try {
+      designs = await widget.api.getList('catalogue/designs');
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+      return;
+    }
+    if (!mounted || designs.isEmpty) return;
+    final formKey = GlobalKey<FormState>();
+    String? designId;
+    String unitType = 'TAKA';
+    String direction = 'ADD';
+    String quantity = '1';
+    String reason = '';
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Post inventory adjustment'),
+        content: SizedBox(
+          width: 420,
+          child: Form(
+            key: formKey,
+            child: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                DropdownButtonFormField<String>(
+                  initialValue: designId,
+                  decoration: const InputDecoration(labelText: 'Fabric design'),
+                  items: [
+                    for (final item in designs)
+                      DropdownMenuItem<String>(
+                        value: item['design_id']?.toString(),
+                        child: Text(
+                            '${item['mill_name']} · ${item['design_number'] ?? item['design_name']}'),
+                      )
+                  ],
+                  onChanged: (value) => designId = value,
+                  validator: (value) =>
+                      value == null ? 'Select a design' : null,
+                ),
+                DropdownButtonFormField<String>(
+                  initialValue: unitType,
+                  decoration: const InputDecoration(labelText: 'Unit type'),
+                  items: const [
+                    DropdownMenuItem(
+                        value: 'TAKA', child: Text('Taka (1.6 metres)')),
+                    DropdownMenuItem(
+                        value: 'ROLL', child: Text('Roll (2.5 metres)'))
+                  ],
+                  onChanged: (value) => unitType = value ?? 'TAKA',
+                ),
+                DropdownButtonFormField<String>(
+                  initialValue: direction,
+                  decoration: const InputDecoration(labelText: 'Action'),
+                  items: const [
+                    DropdownMenuItem(
+                        value: 'ADD', child: Text('Add verified stock')),
+                    DropdownMenuItem(
+                        value: 'REMOVE',
+                        child: Text('Write off available stock'))
+                  ],
+                  onChanged: (value) => direction = value ?? 'ADD',
+                ),
+                TextFormField(
+                  initialValue: quantity,
+                  decoration: const InputDecoration(labelText: 'Units'),
+                  keyboardType: TextInputType.number,
+                  validator: (value) =>
+                      int.tryParse(value ?? '') == null || int.parse(value!) < 1
+                          ? 'Enter a positive whole count'
+                          : null,
+                  onChanged: (value) => quantity = value,
+                ),
+                TextFormField(
+                  decoration: const InputDecoration(labelText: 'Reason'),
+                  validator: (value) => (value ?? '').trim().isEmpty
+                      ? 'Reason is required'
+                      : null,
+                  onChanged: (value) => reason = value,
+                ),
+              ]),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () {
+                if (formKey.currentState?.validate() ?? false) {
+                  Navigator.pop(dialogContext, true);
+                }
+              },
+              child: const Text('Post adjustment')),
+        ],
+      ),
+    );
+    if (saved != true || !mounted || designId == null) return;
+    try {
+      await widget.api.post(
+          'inventory/adjustments',
+          {
+            'design_id': designId,
+            'unit_type': unitType,
+            'direction': direction,
+            'quantity_units': int.parse(quantity),
+            'reason': reason.trim(),
+          },
+          idempotencyKey: const Uuid().v4());
+      await _load();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('Inventory adjustment posted to the ledger.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$error')));
+      }
+    }
   }
 }
