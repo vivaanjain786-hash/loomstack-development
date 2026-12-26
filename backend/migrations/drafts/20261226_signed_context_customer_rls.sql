@@ -1,4 +1,6 @@
--- REVIEW DRAFT ONLY. Do not execute until the SQL and rollout have been approved.
+-- Applied to loomstack-rls-validation on 2026-12-26 after user approval.
+-- Retained here as the exact migration SQL; it is not yet in the authoritative
+-- Alembic/schema_migrations chain.
 -- Target: project round-sunset-88148264 / br-wandering-bar-bio3699x / neondb.
 -- This draft assumes a separately provisioned 32+ byte URL-safe base64 HMAC key.
 -- Never put that key in this file, migrations, logs, or Git.

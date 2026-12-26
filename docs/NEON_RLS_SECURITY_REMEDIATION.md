@@ -13,16 +13,16 @@ does not have `BYPASSRLS`, has no inherited memberships, and owns no public
 objects. Existing CONNECT, public USAGE, and required SELECT grants are present.
 The migration draft does not alter role memberships or table grants.
 
-`company` has a membership-scoped SELECT policy. Its membership authorization
-uses `loomstack.user_id` and `loomstack.company_id`, which any holder of the
-database role can currently set. `customer_company_account` has RLS enabled but
-no policies, so it is default-denied. The live audit also found no policies on
-`customer_portal_membership` or `customer_identity`; existing login/bootstrap
-queries against similarly protected tables must be exercised after policy
-changes before application rollout.
+Before the migration, `company` had a membership-scoped SELECT policy using
+forgeable `loomstack.user_id` and `loomstack.company_id` settings, and
+`customer_company_account` had RLS enabled but no policies. The live audit also
+found no policies on `customer_portal_membership` or `customer_identity`.
 
-The draft migration is **not applied**. No database object, policy, role, grant,
-or business row was modified in this work. RLS isolation has not been verified.
+After approval, the SQL was applied transactionally to the validation branch
+only. No role or membership was changed and no business row was inserted,
+updated, or deleted. The migration's function EXECUTE grant to `loomstack_app`
+was applied as written. The configured `neondb_owner` role was used only by the
+Neon migration connector; it was not used for RLS tests.
 
 ## Customer account policy design
 
@@ -105,30 +105,48 @@ leave the synthetic rows for review. No fixture rows have been created yet.
 
 ## SQL approval and rollout
 
-The exact review draft is
+The exact applied SQL is
 [`20261226_signed_context_customer_rls.sql`](../backend/migrations/drafts/20261226_signed_context_customer_rls.sql).
 It installs `pgcrypto`, creates a private schema and key table, creates a
 fail-closed verifier, gates existing GUC policies, forces RLS on the customer
 portal membership/account/identity tables, and adds the policies above. The
-SQL has not been executed. The migration does not insert a key or business
-fixture rows.
+SQL was applied in one Neon transaction (23 statements) on
+`br-wandering-bar-bio3699x`. The migration does not insert a key or business
+fixture rows. It was not recorded in Alembic or `schema_migrations`; migration
+tracking remains inconsistent and this applied SQL must be reconciled into the
+authoritative chain before any further migration.
 
-Before database application, review the draft against the live policy
-definitions and run it on the validation branch only. Verify the migration
-returns successfully, inspect all changed policies, prove the application role
-cannot read the private key, then set up the signed-key secret and synthetic
-fixtures. Run tests only through the restricted app role. Do not apply this
-draft to `loomstack-development` or production.
+Read-only post-apply checks confirmed 36 `loomstack_app` policies reference the
+signed verifier, the account/identity/portal tables have forced RLS, and the
+verifier returns false for an empty or forged context. `loomstack_app` remains
+non-superuser and `BYPASSRLS=false`. The active key count is zero. Consequently,
+the policies currently fail closed and deny protected rows until the same
+signing key is provisioned to the app secret store and private database table.
+The app role has neither USAGE on the private schema nor SELECT on that table;
+it can execute only the verifier. Do not apply this draft to
+`loomstack-development` or production.
+
+The current `customer_company_account_internal_insert` and
+`customer_identity_internal_insert` checks require active company membership
+but do not also require active tenant membership. The app role currently has
+no INSERT grant on these tables, so this is not presently an available insert
+path. A follow-up least-privilege policy amendment should add the tenant check
+before any future grant enables those writes. The proposed amendment is
+[`20261226_signed_context_tenant_write_scope.sql`](../backend/migrations/drafts/20261226_signed_context_tenant_write_scope.sql).
+It has not been applied and needs separate approval.
 
 ## Test status
 
 | Check | Result |
 |---|---|
-| Validation branch identity | PASSED (read-only Neon branch lookup) |
-| Restricted role catalog properties | PASSED (read-only audit: non-superuser, no BYPASSRLS, no inherited membership) |
-| Configured URL runtime role | FAILED for integration use (`neondb_owner`, BYPASSRLS) |
+| Validation branch identity | PASSED (project, branch ID, and database verified before and after migration) |
+| Restricted role properties | PASSED (`loomstack_app`: login, non-superuser, `BYPASSRLS=false`) |
+| Signed policy gate | PASSED (36 app policies reference verifier; forged GUC/signature rejected; empty context invalid) |
+| No-context company/account access | PASSED through `loomstack_app` (both visible row counts were zero) |
+| Customer account and portal RLS flags | PASSED (enabled and forced on account, identity, and portal membership tables) |
+| Configured backend URL runtime role | BLOCKED (`neondb_owner`, BYPASSRLS); tests reject it before connecting |
 | Signed-context and integration-gate local tests | PASSED (8 passed; 7 live tests explicitly skipped) |
-| Seven Neon integration tests | NOT RUN; configured URL is owner/BYPASSRLS, no signer key, and no fixture IDs |
-| Policy application / company isolation | NOT VERIFIED; migration is unapplied |
+| Seven Neon integration tests | NOT RUN; no app-role URL, signer key, or fixture IDs |
+| Positive company/customer isolation | NOT VERIFIED; no synthetic fixtures and no active signing key |
 | Full backend suite | PASSED (121 passed, 7 skipped) |
 | Full Ruff | PASSED |

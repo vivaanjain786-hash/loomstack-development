@@ -44,7 +44,7 @@
 - Migration guard rejects the owner and runtime roles as migration authorities.
 - Neon integration tests load `backend/.env`, require explicit opt-in and verify the target before test queries.
 - The URL now resolves to the validation branch, but its selected role mismatches `loomstack_app` and has `BYPASSRLS`; integration tests remain skipped until a restricted runtime URL is configured.
-- Signed transaction-context HMAC implementation and fail-closed PostgreSQL verifier/customer-account policy draft prepared; no SQL applied. See `docs/NEON_RLS_SECURITY_REMEDIATION.md`.
+- Signed transaction-context HMAC implementation and fail-closed PostgreSQL verifier/customer-account RLS applied to the validation branch only. The signer key is not provisioned yet; access currently fails closed. See `docs/NEON_RLS_SECURITY_REMEDIATION.md`.
 - Neon integration harness now requires `loomstack_app`, a context signing key, and all 11 synthetic fixture UUID variables when explicitly enabled; missing setup raises a pytest usage error.
 
 ## Verified
@@ -67,7 +67,7 @@
 - Complete Flutter catalogue/scanning/offline workflows.
 - Complete web catalogue, portal, reports and analytics.
 - Live Neon validation, RLS policy hardening and migration reconciliation.
-- Validation branch currently has 84 RLS-enabled tables, 29 policies across 25 tables and no forced RLS.
+- Validation branch has 84 RLS-enabled tables and 36 policies after the approved signed-context/customer-account migration; customer account, customer identity and portal membership now force RLS. Positive fixture-based isolation remains unverified.
 - The legacy migration ledger has four rows, including one placeholder checksum; Alembic has no version table and revisions 20261226_01 through 20261226_05 have no approved baseline.
 - Full Neon RLS, Solo/Meghaji, tenant, workflow, concurrency and query-plan tests remain blocked until canonical schema sources and restricted database test/migration roles are available.
 - See `docs/NEON_RECONCILIATION_REPORT.md`, `docs/DATABASE_ARCHITECTURE.md`, `docs/DATABASE_SECURITY.md` and `docs/NEON_DEPLOYMENT.md`.
