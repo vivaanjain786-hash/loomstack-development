@@ -29,8 +29,8 @@ class MillOcrParser:
             confidence["design_number"] = 0.85 if fields["design_number"] else 0.0
         fields["_confidence"] = confidence
         return fields
-    
-    
+
+
 def _extract_common_document_fields(text: str, confidence: dict[str, float]) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     patterns = {
