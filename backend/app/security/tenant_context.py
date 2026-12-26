@@ -36,6 +36,12 @@ def register_security(app: Flask) -> None:
             "auth.login",
             "integrations.whatsapp_webhook",
             "integrations.gmail_webhook",
+            "catalogue.public_home",
+            "catalogue.public_products",
+            "catalogue.public_product",
+            "catalogue.public_categories",
+            "catalogue.public_settings",
+            "catalogue.public_submit_enquiry",
         }:
             return
         if request.endpoint is None:

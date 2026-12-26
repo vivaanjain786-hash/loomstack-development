@@ -6,6 +6,7 @@ from app.extensions import init_extensions
 from app.middleware import register_middleware
 from app.routes.accounting import accounting_bp
 from app.routes.auth import auth_bp, register_auth
+from app.routes.catalogue import catalogue_bp, public_catalogue_bp
 from app.routes.core_workflows import core_bp
 from app.routes.health import health_bp
 from app.routes.integrations import integrations_bp
@@ -34,6 +35,8 @@ def create_app(test_config: dict | None = None) -> Flask:
     app.register_blueprint(core_bp, url_prefix="/api/v1")
     app.register_blueprint(integrations_bp, url_prefix="/api/v1")
     app.register_blueprint(procurement_bp, url_prefix="/api/v1")
+    app.register_blueprint(catalogue_bp, url_prefix="/api/v1")
+    app.register_blueprint(public_catalogue_bp, url_prefix="/api/v1")
     app.register_blueprint(auth_bp, url_prefix="/api/v1/auth")
 
     @app.get("/")

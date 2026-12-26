@@ -2,6 +2,30 @@ import { NextRequest, NextResponse } from "next/server";
 
 async function proxy(request: NextRequest, path: string[]) {
   const baseUrl = process.env.LOOMSTACK_API_URL ?? "http://localhost:5000";
+  const isPublicCatalogue = path[0] === "public" && path[1] === "catalogue";
+  if (isPublicCatalogue) {
+    const upstreamUrl = new URL(`/api/v1/${path.join("/")}`, baseUrl);
+    upstreamUrl.search = request.nextUrl.search;
+    const headers = new Headers();
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      headers.set("Content-Type", "application/json");
+    }
+    const idempotencyKey = request.headers.get("Idempotency-Key");
+    if (idempotencyKey) headers.set("Idempotency-Key", idempotencyKey);
+    const upstream = await fetch(upstreamUrl, {
+      method: request.method,
+      headers,
+      body: request.method !== "GET" && request.method !== "HEAD"
+        ? await request.text()
+        : undefined,
+      cache: "no-store",
+    });
+    const contentType = upstream.headers.get("content-type") ?? "";
+    if (contentType.includes("application/json")) {
+      return NextResponse.json(await upstream.json(), { status: upstream.status });
+    }
+    return new NextResponse(await upstream.text(), { status: upstream.status });
+  }
   const session = request.cookies.get("loomstack_session")?.value;
   const companyId = request.cookies.get("loomstack_company_id")?.value;
   const tenantId =

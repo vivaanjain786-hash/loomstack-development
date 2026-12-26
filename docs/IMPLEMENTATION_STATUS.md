@@ -31,6 +31,9 @@
 - Company chart-of-accounts API and web workflow.
 - Posted journal reversal with idempotent replay protection.
 - Trial-balance API and web reporting.
+- Digital catalogue: company settings, canonical product publishing, public product URLs,
+  search/filtering, secure images, public GST-valid enquiry submission, enquiry inbox,
+  internal notes, quotations, favourites and catalogue-to-sales-order conversion.
 - Manual journals, credit/debit-note posting, journal reversal audit, profit-and-loss,
   balance-sheet, cash-flow, financial-period controls, general ledger and CSV export.
 - Real OCR extraction adapters: local Tesseract for images, digital-PDF text extraction,

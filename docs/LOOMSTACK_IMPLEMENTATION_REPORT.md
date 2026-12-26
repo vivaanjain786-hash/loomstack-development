@@ -40,6 +40,10 @@ The main release blockers are migration authority and canonical schema reconcili
 - **Dispatch and returns:** create draft dispatches/lines, finalize customer challans with atomic company/FY numbering, create stock-out movement at finalization, record tracking/delivery status and documents, manage customer return cases and inspection, restore saleable stock, and create/approve credit/debit notes.
 - **Accounting:** balanced idempotent journal-domain logic for sales invoices and customer payments, journal listing, policy configuration, and pending-post processing. Persistent accounting schema exists as an Alembic revision but was absent in the validation database snapshot documented before recent work; it must not be treated as safely deployed until schema/migration reconciliation proves otherwise.
 - **Accounting additions:** company chart-of-accounts CRUD, posted-journal reversal, and a posted-line trial balance were added. The chart-of-accounts migration is source revision `20261226_06` and has not been applied or deployed by this implementation pass.
+- **Digital catalogue:** public Solo/Meghaji-compatible slugged catalogues, published canonical
+  inventory products, visibility settings, image metadata, GST-validated enquiries, enquiry
+  management, quotations, favourites and draft sales-order conversion are implemented. Migration
+  `20261226_08` and live object-storage configuration remain deployment prerequisites.
 - **Accounting closure:** manual balanced journals, period open/close controls, reversal audit metadata,
   credit/debit-note posting, P&L, balance sheet, bank cash-flow, general ledger and accounting CSV
   export were added. Migration `20261226_07` has not been applied or deployed.

@@ -1,0 +1,67 @@
+import type { Metadata } from "next";
+
+type PageProps = { params: Promise<{ slug: string; productId: string }> };
+
+export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
+  const { slug, productId } = await params;
+  const baseUrl = process.env.LOOMSTACK_API_URL ?? "http://localhost:5000";
+  try {
+    const response = await fetch(
+      `${baseUrl}/api/v1/public/catalogue/${slug}/products/${productId}`,
+      { cache: "no-store" },
+    );
+    if (!response.ok) return { title: "Catalogue Product" };
+    const product = await response.json();
+    const snapshot = product.snapshot ?? {};
+    return {
+      title: `${snapshot.design_number ?? snapshot.design_name ?? "Fabric"} | LoomStack`,
+      description: product.description ?? `${snapshot.quality_name ?? "Fabric"} catalogue product`,
+      openGraph: {
+        title: `${snapshot.design_number ?? snapshot.design_name ?? "Fabric"} | LoomStack`,
+        description: product.description ?? "Published textile catalogue product",
+      },
+    };
+  } catch {
+    return { title: "Catalogue Product" };
+  }
+}
+
+export default async function PublicProductPage({ params }: PageProps) {
+  const { slug, productId } = await params;
+  const baseUrl = process.env.LOOMSTACK_API_URL ?? "http://localhost:5000";
+  const response = await fetch(
+    `${baseUrl}/api/v1/public/catalogue/${slug}/products/${productId}`,
+    { cache: "no-store" },
+  );
+  if (!response.ok) {
+    return <main className="portal-shell"><p className="state error">Product not available.</p></main>;
+  }
+  const product = await response.json();
+  const snapshot = product.snapshot ?? {};
+  return (
+    <main className="portal-shell">
+      <header className="portal-header">
+        <div>
+          <p className="eyebrow">DIGITAL CATALOGUE</p>
+          <h1>{String(snapshot.design_number ?? snapshot.design_name ?? "Fabric")}</h1>
+        </div>
+        <a className="button secondary" href={`/catalogue/${slug}`}>Back to catalogue</a>
+      </header>
+      <section className="panel">
+        {snapshot.mill_name && <p><b>Mill:</b> {String(snapshot.mill_name)}</p>}
+        {snapshot.quality_name && <p><b>Quality:</b> {String(snapshot.quality_name)}</p>}
+        {snapshot.design_name && <p><b>Design name:</b> {String(snapshot.design_name)}</p>}
+        {snapshot.shade_number && <p><b>Shade:</b> {String(snapshot.shade_number)}</p>}
+        {snapshot.grade && <p><b>Grade:</b> {String(snapshot.grade)}</p>}
+        {product.description && <p>{String(product.description)}</p>}
+        {product.availability && (
+          <p>
+            <b>Availability:</b> {String(product.availability.metres)} metres,{" "}
+            {String(product.availability.takas)} takas, {String(product.availability.rolls)} rolls
+          </p>
+        )}
+        {product.price && <p><b>Wholesale price:</b> ₹{String(product.price)}</p>}
+      </section>
+    </main>
+  );
+}
