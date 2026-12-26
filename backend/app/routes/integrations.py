@@ -1,7 +1,10 @@
+import hashlib
+import hmac
 import json
 import re
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
+from typing import Any
 from uuid import UUID, uuid4
 
 from flask import Blueprint, jsonify, request
@@ -231,17 +234,28 @@ def create_ocr_job():
     payload = request.get_json(silent=True) or {}
     mill_name = str(payload.get("mill_name", "")).strip()
     storage_key = str(payload.get("storage_key", "")).strip()
-    checksum = str(payload.get("checksum_sha256", "")).strip()
-    mime_type = str(payload.get("mime_type", "")).strip()
-    if not mill_name or mill_name not in {"Valiant", "Jtex", "Cadini", "Raymond", "Grado"}:
+    checksum = str(payload.get("checksum_sha256", "")).lower().strip()
+    mime_type = str(payload.get("mime_type", "")).lower().strip()
+    workflow_context = str(payload.get("workflow_context", "")).upper().strip()
+
+    if mill_name not in {"Valiant", "Jtex", "Cadini", "Raymond", "Grado"}:
         return jsonify(
             error={"code": "VALIDATION_ERROR", "message": "Canonical mill_name is required"}
         ), 400
-    if not storage_key or len(checksum) != 64 or not mime_type:
+    if mill_name == "Jtex" and workflow_context == "NEW_PROCUREMENT":
+        return jsonify(
+            error={
+                "code": "MILL_CLOSED_TO_NEW_SUPPLY",
+                "message": (
+                    "Jtex is closed to new procurement; only existing-stock onboarding is permitted"
+                ),
+            }
+        ), 422
+    if not storage_key or not re.fullmatch(r"[0-9a-f]{64}", checksum) or not mime_type:
         return jsonify(
             error={
                 "code": "VALIDATION_ERROR",
-                "message": "storage_key, 64-character checksum_sha256 and mime_type are required",
+                "message": "storage_key, 64-char hex checksum_sha256 and mime_type are required",
             }
         ), 400
 
@@ -251,6 +265,39 @@ def create_ocr_job():
         return jsonify(
             error={"code": "FORBIDDEN", "message": "Document key is outside the active company"}
         ), 403
+
+    # Exact duplicate document check by SHA-256 within the active company
+    duplicate_job = (
+        connection.execute(
+            text(
+                """
+                SELECT j.ocr_job_id, j.document_id, j.status, j.engine
+                FROM public.ocr_job j
+                JOIN public.document_asset d ON d.document_id = j.document_id
+                WHERE d.company_id = :company_id
+                  AND d.checksum_sha256 = :checksum
+                  AND j.status IN ('PENDING_PROCESSING', 'PENDING_HUMAN_REVIEW', 'APPROVED')
+                ORDER BY j.submitted_at DESC
+                LIMIT 1
+                """
+            ),
+            {"company_id": context.company_id, "checksum": checksum},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if duplicate_job is not None and not payload.get("force_reprocess"):
+        return jsonify(
+            {
+                "ocr_job_id": str(duplicate_job["ocr_job_id"]),
+                "document_id": str(duplicate_job["document_id"]),
+                "status": duplicate_job["status"],
+                "adapter": duplicate_job["engine"],
+                "mill_name": mill_name,
+                "duplicate": True,
+            }
+        ), 200
+
     now = datetime.now(UTC)
     document = (
         connection.execute(
@@ -274,18 +321,16 @@ def create_ocr_job():
         document_id = document["document_id"]
     else:
         document_id = uuid4()
-    job_id = uuid4()
-    if document is None:
         connection.execute(
             text(
                 """
-            INSERT INTO public.document_asset
-              (document_id, company_id, storage_key, checksum_sha256, mime_type, byte_size,
-               uploaded_at, encryption_key_ref, retention_status, original_filename)
-            VALUES
-              (:document_id, :company_id, :storage_key, :checksum, :mime_type, :byte_size,
-               :uploaded_at, :encryption_key_ref, 'ACTIVE', :original_filename)
-            """
+                INSERT INTO public.document_asset
+                  (document_id, company_id, storage_key, checksum_sha256, mime_type, byte_size,
+                   uploaded_at, encryption_key_ref, retention_status, original_filename)
+                VALUES
+                  (:document_id, :company_id, :storage_key, :checksum, :mime_type, :byte_size,
+                   :uploaded_at, :encryption_key_ref, 'ACTIVE', :original_filename)
+                """
             ),
             {
                 "document_id": document_id,
@@ -299,19 +344,24 @@ def create_ocr_job():
                 "original_filename": payload.get("original_filename"),
             },
         )
+
     from flask import current_app
 
-    provider = str(current_app.config.get("OCR_PROVIDER", "tesseract")).strip().lower()
-    engine = "google-vision" if provider == "google_vision" else "tesseract"
+    requested_engine = str(payload.get("engine", "")).strip().lower()
+    if requested_engine in {"mlkit-android", "mlkit-ios", "on-device-mlkit"}:
+        engine = requested_engine
+    else:
+        provider = str(current_app.config.get("OCR_PROVIDER", "tesseract")).strip().lower()
+        engine = "google-vision" if provider == "google_vision" else "tesseract"
+
+    job_id = uuid4()
     connection.execute(
         text(
             """
             INSERT INTO public.ocr_job
-              (ocr_job_id, document_id, engine, engine_version, status,
-               submitted_at)
+              (ocr_job_id, document_id, engine, engine_version, status, submitted_at)
             VALUES
-              (:job_id, :document_id, :engine, :engine_version,
-               'PENDING_PROCESSING', :submitted_at)
+              (:job_id, :document_id, :engine, :engine_version, 'PENDING_PROCESSING', :submitted_at)
             """
         ),
         {
@@ -329,6 +379,7 @@ def create_ocr_job():
             "status": "PENDING_PROCESSING",
             "adapter": engine,
             "mill_name": mill_name,
+            "duplicate": False,
         }
     ), 201
 
@@ -338,49 +389,60 @@ def create_ocr_job():
 def extract_ocr_job(job_id):
     payload = request.get_json(silent=True) or {}
     mill_name = str(payload.get("mill_name", "")).strip()
+    document_type = str(payload.get("document_type", "GENERIC")).upper().strip()
+    brand = str(payload.get("brand", "")).strip() or None
+    barcode_raw = str(payload.get("barcode_raw", "")).strip() or None
     raw_text = str(payload.get("raw_text", "")).strip()
+
     if mill_name not in {"Valiant", "Jtex", "Cadini", "Raymond", "Grado"}:
         return jsonify(
             error={"code": "VALIDATION_ERROR", "message": "Canonical mill_name is required"}
         ), 400
-    if not raw_text:
-        return jsonify(error={"code": "VALIDATION_ERROR", "message": "raw_text is required"}), 400
+
     connection = get_db_connection()
     context = get_security_context()
     job = (
         connection.execute(
             text(
                 """
-            SELECT j.ocr_job_id, j.status, j.engine, d.storage_key,
-                   d.mime_type, d.company_id
-            FROM public.ocr_job j
-            JOIN public.document_asset d ON d.document_id=j.document_id
-            WHERE j.ocr_job_id=:job_id
-            """
+                SELECT j.ocr_job_id, j.status, j.engine, d.storage_key,
+                       d.mime_type, d.company_id
+                FROM public.ocr_job j
+                JOIN public.document_asset d ON d.document_id = j.document_id
+                WHERE j.ocr_job_id = :job_id
+                """
             ),
             {"job_id": job_id},
         )
         .mappings()
         .one_or_none()
     )
-    if job is None:
+    if job is None or job["company_id"] != context.company_id:
         return jsonify(error={"code": "NOT_FOUND", "message": "OCR job not found"}), 404
-    if job["company_id"] != context.company_id:
-        return jsonify(error={"code": "NOT_FOUND", "message": "OCR job not found"}), 404
+
     engine_confidence: dict[str, float] = {}
-    engine_version = str(job["engine"] or "ocr")
+    engine_version = str(payload.get("engine_version") or job["engine"] or "ocr")
+
+    # Server-side fallback only when client did not supply on-device OCR raw_text
     if not raw_text:
         store = _object_store()
         if store is None:
             connection.execute(
-                text("UPDATE public.ocr_job SET status='FAILED', error=:error, completed_at=:now "
-                     "WHERE ocr_job_id=:job_id"),
-                {"error": "Object storage is not configured", "now": datetime.now(UTC),
-                 "job_id": job_id},
+                text(
+                    "UPDATE public.ocr_job SET status='FAILED', error=:error, completed_at=:now "
+                    "WHERE ocr_job_id=:job_id"
+                ),
+                {
+                    "error": "Object storage is not configured and no raw_text was supplied",
+                    "now": datetime.now(UTC),
+                    "job_id": job_id,
+                },
             )
             return jsonify(
-                error={"code": "OCR_PROCESSING_UNAVAILABLE",
-                       "message": "Object storage is not configured"}
+                error={
+                    "code": "OCR_PROCESSING_UNAVAILABLE",
+                    "message": "Provide on-device raw_text or configure object storage",
+                }
             ), 503
         from flask import current_app
 
@@ -401,49 +463,56 @@ def extract_ocr_job(job_id):
                 raise RuntimeError(engine_error)
         except Exception as exc:
             connection.execute(
-                text("UPDATE public.ocr_job SET status='FAILED', error=:error, completed_at=:now "
-                     "WHERE ocr_job_id=:job_id"),
+                text(
+                    "UPDATE public.ocr_job SET status='FAILED', error=:error, completed_at=:now "
+                    "WHERE ocr_job_id=:job_id"
+                ),
                 {"error": str(exc)[:1000], "now": datetime.now(UTC), "job_id": job_id},
             )
-            return jsonify(
-                error={"code": "OCR_PROCESSING_FAILED", "message": str(exc)}
-            ), 422
+            return jsonify(error={"code": "OCR_PROCESSING_FAILED", "message": str(exc)}), 422
+
     if not raw_text:
         connection.execute(
-            text("UPDATE public.ocr_job SET status='FAILED', error=:error, completed_at=:now "
-                 "WHERE ocr_job_id=:job_id"),
-            {"error": "OCR returned no text", "now": datetime.now(UTC), "job_id": job_id},
+            text(
+                "UPDATE public.ocr_job SET status='FAILED', error=:error, completed_at=:now "
+                "WHERE ocr_job_id=:job_id"
+            ),
+            {"error": "OCR returned no readable text", "now": datetime.now(UTC), "job_id": job_id},
         )
         return jsonify(
             error={"code": "OCR_NO_TEXT", "message": "OCR returned no readable text"}
         ), 422
-    parsed = parse_mill_document(mill_name, raw_text)
+
+    parsed = parse_mill_document(
+        mill_name,
+        raw_text,
+        document_type=document_type,
+        brand=brand,
+        barcode_raw=barcode_raw,
+    )
     extraction_id = uuid4()
     now = datetime.now(UTC)
+
     confidence = payload.get("field_confidence", {})
     if not isinstance(confidence, dict):
         confidence = {}
     parser_confidence = parsed.pop("_confidence", {})
-    for field, score in parser_confidence.items():
-        confidence.setdefault(field, score)
+    for field_name, score in parser_confidence.items():
+        confidence.setdefault(field_name, score)
     if engine_confidence:
         confidence["_engine_words"] = engine_confidence
-    confidence["_overall"] = min(
-        1.0,
-        max(
-            0.0,
-            sum(
-                float(score)
-                for field, score in confidence.items()
-                if field != "_engine_words" and isinstance(score, (int, float))
-            )
-            / max(1, sum(
-                1
-                for field, score in confidence.items()
-                if field != "_engine_words" and isinstance(score, (int, float))
-            )),
-        ),
+
+    numeric_scores = [
+        float(score)
+        for key, score in confidence.items()
+        if not key.startswith("_") and isinstance(score, (int, float))
+    ]
+    confidence["_overall"] = (
+        round(min(1.0, max(0.0, sum(numeric_scores) / len(numeric_scores))), 4)
+        if numeric_scores
+        else 0.0
     )
+
     connection.execute(
         text(
             """
@@ -460,7 +529,7 @@ def extract_ocr_job(job_id):
             "job_id": job_id,
             "raw_payload": json.dumps(parsed),
             "field_confidence": json.dumps(confidence),
-            "parser_version": f"mill-parser-v2:{engine_version}",
+            "parser_version": f"mill-parser-v3:{engine_version}",
             "created_at": now,
         },
     )
@@ -577,24 +646,29 @@ def review_ocr_job(job_id):
         return jsonify(
             error={"code": "VALIDATION_ERROR", "message": "decision must be APPROVE or REJECT"}
         ), 400
+
     connection = get_db_connection()
     context = get_security_context()
-    extraction = connection.execute(
-        text(
-            """
-            SELECT er.extraction_id, er.raw_payload
-            FROM public.extraction_result er
-            JOIN public.ocr_job j ON j.ocr_job_id=er.ocr_job_id
-            JOIN public.document_asset d ON d.document_id=j.document_id
-            WHERE er.ocr_job_id=:job_id
-              AND d.company_id=:company_id
-              AND j.status='PENDING_HUMAN_REVIEW'
-            ORDER BY er.created_at DESC
-            LIMIT 1
-            """
-        ),
-        {"job_id": job_id, "company_id": context.company_id},
-    ).mappings().one_or_none()
+    extraction = (
+        connection.execute(
+            text(
+                """
+                SELECT er.extraction_id, er.raw_payload
+                FROM public.extraction_result er
+                JOIN public.ocr_job j ON j.ocr_job_id = er.ocr_job_id
+                JOIN public.document_asset d ON d.document_id = j.document_id
+                WHERE er.ocr_job_id = :job_id
+                  AND d.company_id = :company_id
+                  AND j.status = 'PENDING_HUMAN_REVIEW'
+                ORDER BY er.created_at DESC
+                LIMIT 1
+                """
+            ),
+            {"job_id": job_id, "company_id": context.company_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
     if extraction is None:
         return jsonify(
             error={
@@ -602,18 +676,32 @@ def review_ocr_job(job_id):
                 "message": "OCR extraction was not found or is no longer reviewable",
             }
         ), 404
-    corrected_payload = payload.get("corrected_payload")
-    if corrected_payload is not None and not isinstance(corrected_payload, dict):
+
+    corrected_input = payload.get("corrected_payload")
+    if corrected_input is not None and not isinstance(corrected_input, dict):
         return jsonify(
             error={"code": "VALIDATION_ERROR", "message": "corrected_payload must be an object"}
         ), 400
-    if corrected_payload is not None:
-        raw_payload = extraction["raw_payload"] or {}
-        if isinstance(raw_payload, str):
-            raw_payload = json.loads(raw_payload)
-        raw_payload.update(corrected_payload)
-        corrected_payload = raw_payload
+
+    original = extraction["raw_payload"] or {}
+    if isinstance(original, str):
+        original = json.loads(original)
+
+    merged_payload = None
+    correction_diffs: list[dict[str, Any]] = []
+    if corrected_input is not None:
+        merged_payload = dict(original)
+        for k, new_val in corrected_input.items():
+            old_val = original.get(k)
+            if old_val != new_val:
+                correction_diffs.append(
+                    {"field": k, "original_value": old_val, "corrected_value": new_val}
+                )
+            merged_payload[k] = new_val
+        merged_payload["_correction_diffs"] = correction_diffs
+
     now = datetime.now(UTC)
+    new_status = "APPROVED" if decision == "APPROVE" else "REJECTED"
     connection.execute(
         text(
             """
@@ -630,37 +718,23 @@ def review_ocr_job(job_id):
             "extraction_id": extraction["extraction_id"],
             "reviewer_id": context.user_id,
             "decision": decision,
-            "corrected_payload": json.dumps(corrected_payload)
-            if corrected_payload is not None
+            "corrected_payload": json.dumps(merged_payload)
+            if merged_payload is not None
             else "null",
             "reason": payload.get("reason"),
             "reviewed_at": now,
         },
     )
-    if decision == "APPROVE":
-        connection.execute(
-            text(
-                """
-                UPDATE public.ocr_job
-                SET status = 'APPROVED'
-                WHERE ocr_job_id = :job_id
-                """
-            ),
-            {"job_id": job_id},
-        )
-    else:
-        connection.execute(
-            text(
-                """
-                UPDATE public.ocr_job
-                SET status = 'REJECTED'
-                WHERE ocr_job_id = :job_id
-                """
-            ),
-            {"job_id": job_id},
-        )
+    connection.execute(
+        text("UPDATE public.ocr_job SET status = :status WHERE ocr_job_id = :job_id"),
+        {"status": new_status, "job_id": job_id},
+    )
     return jsonify(
-        {"ocr_job_id": str(job_id), "status": "APPROVED" if decision == "APPROVE" else "REJECTED"}
+        {
+            "ocr_job_id": str(job_id),
+            "status": new_status,
+            "corrections_recorded": len(correction_diffs),
+        }
     )
 
 
@@ -709,7 +783,7 @@ def record_gmail_message():
         {
             "email_id": str(email_id),
             "provider_message_id": provider_message_id,
-            "adapter": "MOCK_GMAIL",
+            "adapter": "GMAIL_OAUTH",
         }
     )
 
@@ -727,6 +801,13 @@ def create_whatsapp_notification():
                 "message": "destination and template_version are required",
             }
         ), 400
+    if str(payload.get("consent_status", "PENDING")).upper() != "GRANTED":
+        return jsonify(
+            error={
+                "code": "CONSENT_REQUIRED",
+                "message": "WhatsApp delivery requires explicit recipient consent",
+            }
+        ), 409
     connection = get_db_connection()
     context = get_security_context()
     now = datetime.now(UTC)
@@ -735,6 +816,39 @@ def create_whatsapp_notification():
     notification_id = uuid4()
     outbox_id = uuid4()
     source_id = payload.get("source_id") or uuid4()
+    idempotency_key = str(request.headers.get("Idempotency-Key", "")).strip()
+    if not idempotency_key:
+        idempotency_key = f"whatsapp:{uuid4()}"
+    else:
+        try:
+            idempotency_key = f"whatsapp:{UUID(idempotency_key)}"
+        except ValueError:
+            return jsonify(
+                error={"code": "VALIDATION_ERROR", "message": "Idempotency-Key must be a UUID"}
+            ), 400
+    existing_event = (
+        connection.execute(
+            text("""
+            SELECT n.notification_id, n.status
+            FROM public.business_event e
+            JOIN public.notification n ON n.event_id=e.event_id
+            WHERE e.company_id=:company_id AND e.idempotency_key=:idempotency_key
+            LIMIT 1
+        """),
+            {"company_id": context.company_id, "idempotency_key": idempotency_key},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if existing_event is not None:
+        return jsonify(
+            {
+                "notification_id": str(existing_event["notification_id"]),
+                "status": existing_event["status"],
+                "adapter": "META_WHATSAPP_CLOUD_API",
+                "duplicate": True,
+            }
+        )
     connection.execute(
         text(
             """
@@ -754,7 +868,7 @@ def create_whatsapp_notification():
             "source_id": source_id,
             "occurred_at": now,
             "correlation_id": uuid4(),
-            "idempotency_key": f"whatsapp:{uuid4()}",
+            "idempotency_key": idempotency_key,
             "payload": json.dumps(payload),
         },
     )
@@ -810,7 +924,7 @@ def create_whatsapp_notification():
         {
             "notification_id": str(notification_id),
             "status": "QUEUED",
-            "adapter": "MOCK_WHATSAPP",
+            "adapter": "META_WHATSAPP_CLOUD_API",
             "provider_status_is_delivery_proof": False,
         }
     ), 201
@@ -1024,24 +1138,105 @@ def resolve_barcode():
     return jsonify({"resolved": False, "entity_type": None, "value": None}), 404
 
 
-@integrations_bp.post("/webhooks/whatsapp")
+@integrations_bp.route("/webhooks/whatsapp", methods=["GET", "POST"])
 def whatsapp_webhook():
+    if request.method == "GET":
+        mode = request.args.get("hub.mode", "")
+        challenge = request.args.get("hub.challenge", "")
+        token = request.args.get("hub.verify_token", "")
+        from flask import current_app
+
+        expected = str(
+            current_app.config.get("WHATSAPP_WEBHOOK_VERIFY_TOKEN", "")
+            or current_app.config.get("WHATSAPP_WEBHOOK_SECRET", "")
+        ).strip()
+        if mode == "subscribe" and expected and token == expected:
+            return challenge, 200
+        return jsonify(
+            error={"code": "UNAUTHORIZED_WEBHOOK", "message": "Invalid verification"}
+        ), 403
     secret = request.headers.get("X-LoomStack-Webhook-Secret", "")
-    configured = integrations_bp.view_functions  # keep route registration side-effect free
-    del configured
     from flask import current_app
 
     expected = str(current_app.config.get("WHATSAPP_WEBHOOK_SECRET", "")).strip()
-    if not expected or secret != expected:
+    app_secret = str(current_app.config.get("WHATSAPP_APP_SECRET", "")).strip()
+    signature = request.headers.get("X-Hub-Signature-256", "")
+    authorized = bool(expected and secret == expected)
+    if app_secret:
+        raw_body = request.get_data(cache=True)
+        expected_signature = (
+            "sha256="
+            + hmac.new(
+                app_secret.encode("utf-8"),
+                raw_body,
+                hashlib.sha256,
+            ).hexdigest()
+        )
+        authorized = hmac.compare_digest(signature, expected_signature)
+    if not authorized:
         return jsonify(
             error={"code": "UNAUTHORIZED_WEBHOOK", "message": "Invalid webhook secret"}
         ), 401
     payload = request.get_json(silent=True) or {}
-    from flask import current_app
-
     engine = get_engine(current_app)
     connection = engine.connect()
     transaction = connection.begin()
+    statuses = [
+        status
+        for entry in payload.get("entry", [])
+        for change in entry.get("changes", [])
+        for status in (change.get("value", {}).get("statuses", []) or [])
+    ]
+    if statuses:
+        for status in statuses:
+            provider_message_id = str(status.get("id", "")).strip()
+            provider_status = str(status.get("status", "UNKNOWN")).upper()
+            if not provider_message_id:
+                continue
+            notification_id = connection.execute(
+                text("""
+                    SELECT notification_id
+                    FROM public.notification_attempt
+                    WHERE provider_message_id=:provider_message_id
+                    ORDER BY attempted_at DESC
+                    LIMIT 1
+                """),
+                {"provider_message_id": provider_message_id},
+            ).scalar_one_or_none()
+            if notification_id is not None:
+                connection.execute(
+                    text("""
+                        INSERT INTO public.notification_attempt
+                          (attempt_id, notification_id, connection_id,
+                           provider_message_id, status, response, attempted_at)
+                        VALUES
+                          (:attempt_id, :notification_id, NULL,
+                           :provider_message_id, :status, CAST(:response AS JSONB), now())
+                    """),
+                    {
+                        "attempt_id": uuid4(),
+                        "notification_id": notification_id,
+                        "provider_message_id": provider_message_id,
+                        "status": provider_status,
+                        "response": json.dumps(status),
+                    },
+                )
+                connection.execute(
+                    text("""
+                        UPDATE public.notification
+                        SET status=:status
+                        WHERE notification_id=:notification_id
+                    """),
+                    {
+                        "notification_id": notification_id,
+                        "status": "DELIVERED"
+                        if provider_status in {"DELIVERED", "READ"}
+                        else provider_status,
+                    },
+                )
+        transaction.commit()
+        connection.close()
+        return jsonify({"accepted": True}), 200
     provider_message_id = str(payload.get("provider_message_id", "")).strip()
     provider_status = str(payload.get("status", "")).upper()
     notification_id = payload.get("notification_id")
@@ -1115,50 +1310,176 @@ def gmail_webhook():
         return jsonify(
             error={"code": "VALIDATION_ERROR", "message": "provider_message_id is required"}
         ), 400
-    connection = get_db_connection() if False else None
-    del connection
     return jsonify({"accepted": True, "provider_message_id": provider_message_id})
+
+
+@integrations_bp.post("/integrations/gmail/poll")
+@require_internal_company(permission=("integrations", "write"))
+def poll_gmail():
+    from flask import current_app
+
+    from integrations.mill_notification_worker import poll_gmail_once
+
+    context = get_security_context()
+    configured_company = str(current_app.config.get("GMAIL_COMPANY_ID", "")).strip()
+    if configured_company and configured_company != str(context.company_id):
+        return jsonify(
+            error={
+                "code": "GMAIL_COMPANY_MISMATCH",
+                "message": "GMAIL_COMPANY_ID does not match the active company",
+            }
+        ), 409
+    if not configured_company:
+        current_app.config["GMAIL_COMPANY_ID"] = str(context.company_id)
+    result = poll_gmail_once(get_engine(current_app), current_app.config)
+    status_code = 200 if result["status"] in {"SUCCESS", "NOT_CONFIGURED"} else 503
+    return jsonify(result), status_code
+
+
+@integrations_bp.get("/integrations/status")
+@require_internal_company(permission=("integrations", "read"))
+def integration_status():
+    context = get_security_context()
+    connection = get_db_connection()
+    sync = connection.execute(
+        text("""
+                SELECT provider, environment, status, cursor, last_synced_at,
+                       last_error, updated_at
+                FROM public.integration_sync_state
+                WHERE company_id=:company_id
+                ORDER BY updated_at DESC
+            """),
+        {"company_id": context.company_id},
+    ).mappings()
+    result = []
+    for row in sync:
+        item = dict(row)
+        for key, value in list(item.items()):
+            if hasattr(value, "isoformat"):
+                item[key] = value.isoformat()
+        result.append(item)
+    outbox = connection.execute(
+        text("""
+                SELECT status, COUNT(*) AS count
+                FROM public.outbox_message o
+                JOIN public.business_event e ON e.event_id=o.event_id
+                WHERE e.company_id=:company_id
+                GROUP BY status
+            """),
+        {"company_id": context.company_id},
+    ).mappings()
+    return jsonify(
+        {
+            "sync": result,
+            "outbox": {row["status"]: int(row["count"]) for row in outbox},
+        }
+    )
+
+
+@integrations_bp.get("/integrations/config-status")
+@require_internal_company(permission=("integrations", "read"))
+def integration_config_status():
+    from flask import current_app
+
+    gmail_configured = bool(
+        current_app.config.get("GMAIL_CREDENTIALS_FILE")
+        and current_app.config.get("GMAIL_TOKEN_FILE")
+        and current_app.config.get("GMAIL_COMPANY_ID")
+    )
+    whatsapp_configured = bool(
+        current_app.config.get("WHATSAPP_ACCESS_TOKEN")
+        and current_app.config.get("WHATSAPP_PHONE_NUMBER_ID")
+        and current_app.config.get("WHATSAPP_TEMPLATE_NAME")
+    )
+    return jsonify(
+        {
+            "gmail": {
+                "configured": gmail_configured,
+                "poll_interval_seconds": int(current_app.config.get("GMAIL_POLL_INTERVAL", 60)),
+            },
+            "whatsapp": {
+                "configured": whatsapp_configured,
+                "graph_api_version": str(
+                    current_app.config.get("WHATSAPP_GRAPH_API_VERSION", "v23.0")
+                ),
+            },
+        }
+    )
+
+
+@integrations_bp.get("/integrations/gmail/messages")
+@require_internal_company(permission=("integrations", "read"))
+def list_gmail_messages():
+    context = get_security_context()
+    rows = (
+        get_db_connection()
+        .execute(
+            text("""
+                SELECT email_id, provider_message_id, thread_id, sender,
+                       received_at, subject, metadata
+                FROM public.email_message
+                WHERE metadata->>'company_id'=:company_id
+                ORDER BY received_at DESC NULLS LAST
+                LIMIT 200
+            """),
+            {"company_id": str(context.company_id)},
+        )
+        .mappings()
+    )
+    result = []
+    for row in rows:
+        item = dict(row)
+        if hasattr(item["received_at"], "isoformat"):
+            item["received_at"] = item["received_at"].isoformat()
+        result.append(item)
+    return jsonify(result)
+
+
+@integrations_bp.get("/integrations/notifications")
+@require_internal_company(permission=("integrations", "read"))
+def list_notification_statuses():
+    context = get_security_context()
+    rows = (
+        get_db_connection()
+        .execute(
+            text("""
+                SELECT n.notification_id, n.template_version, n.status,
+                       n.scheduled_at, r.destination, r.channel,
+                       e.event_type, e.payload
+                FROM public.notification n
+                JOIN public.recipient_route r ON r.route_id=n.route_id
+                JOIN public.business_event e ON e.event_id=n.event_id
+                WHERE e.company_id=:company_id
+                ORDER BY n.scheduled_at DESC
+                LIMIT 200
+            """),
+            {"company_id": context.company_id},
+        )
+        .mappings()
+    )
+    result = []
+    for row in rows:
+        item = dict(row)
+        if hasattr(item["scheduled_at"], "isoformat"):
+            item["scheduled_at"] = item["scheduled_at"].isoformat()
+        result.append(item)
+    return jsonify(result)
 
 
 @integrations_bp.post("/integrations/outbox/process")
 @require_internal_company(permission=("integrations", "write"))
 def process_outbox():
-    connection = get_db_connection()
-    now = datetime.now(UTC)
-    messages = connection.execute(
-        text(
-            """
-            SELECT outbox_id, event_id, attempts
-            FROM public.outbox_message
-            WHERE status IN ('PENDING', 'RETRY')
-              AND available_at <= :now
-            ORDER BY available_at
-            LIMIT 50
-            """
-        ),
-        {"now": now},
-    ).mappings()
-    processed = 0
-    retrying = 0
-    for message in messages:
-        attempts = int(message["attempts"]) + 1
-        connection.execute(
-            text(
-                """
-                UPDATE public.outbox_message
-                SET status = 'DISPATCHED',
-                    attempts = :attempts,
-                    last_error = NULL
-                WHERE outbox_id = :outbox_id
-                """
-            ),
-            {"attempts": attempts, "outbox_id": message["outbox_id"]},
-        )
-        processed += 1
+    from flask import current_app
+
+    from integrations.mill_notification_worker import process_whatsapp_outbox
+
+    context = get_security_context()
+    engine = get_engine(current_app)
+    result = process_whatsapp_outbox(engine, str(context.company_id), current_app.config)
     return jsonify(
         {
-            "adapter": "MOCK_OUTBOX",
-            "processed": processed,
-            "retrying": retrying,
+            "adapter": "META_WHATSAPP_CLOUD_API",
+            "processed": result["processed"],
+            "retrying": result["retrying"],
         }
     )

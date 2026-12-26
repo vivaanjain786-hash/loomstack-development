@@ -14,6 +14,14 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+  integration-worker:
+    profiles: ["integrations"]
+    build:
+      context: ./backend
+    command: ["python", "integrations/run_mill_notifications.py"]
+    env_file:
+      - ./backend/.env
+    restart: unless-stopped
 
 volumes:
   loomstack_pgdata:

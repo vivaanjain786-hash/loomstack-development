@@ -48,6 +48,10 @@ The main release blockers are migration authority and canonical schema reconcili
   credit/debit-note posting, P&L, balance sheet, bank cash-flow, general ledger and accounting CSV
   export were added. Migration `20261226_07` has not been applied or deployed.
 - **Integrations:** document upload/download URL endpoints and metadata confirmation; OCR job lifecycle, extraction/review and mill-specific parsing; Gmail message capture and procurement-confirmation processing; WhatsApp notification creation; barcode resolution; authenticated Gmail/WhatsApp webhook routes; outbox records and a manually invoked mock outbox processor.
+- **Gmail/WhatsApp automation:** Gmail OAuth refresh/polling, mill-specific confirmation parsing,
+  duplicate email protection, canonical outbox and notification records, exponential retries,
+  Meta WhatsApp Cloud API delivery, webhook delivery-state tracking and admin status APIs are
+  implemented. Live delivery requires authorized Google and Meta credentials.
 - **OCR:** Tesseract image OCR, digital-PDF text extraction, optional Google Vision, mill-specific
   field parsing, confidence values, company-scoped job queues, web review, mobile ML Kit capture,
   and human approve/reject decisions are implemented. OCR approval remains a separate review event

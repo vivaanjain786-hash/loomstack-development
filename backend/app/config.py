@@ -32,6 +32,25 @@ class Config:
     OCR_LANGUAGE = os.getenv("OCR_LANGUAGE", "eng")
     TESSERACT_CMD = os.getenv("TESSERACT_CMD", "")
     GOOGLE_APPLICATION_CREDENTIALS = os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "")
+    GMAIL_CREDENTIALS_FILE = os.getenv("GMAIL_CREDENTIALS_FILE", "")
+    GMAIL_TOKEN_FILE = os.getenv("GMAIL_TOKEN_FILE", "")
+    GMAIL_POLL_INTERVAL = int(os.getenv("GMAIL_POLL_INTERVAL", "60"))
+    GMAIL_COMPANY_ID = os.getenv("GMAIL_COMPANY_ID", "")
+    GMAIL_TENANT_ID = os.getenv("GMAIL_TENANT_ID", "")
+    WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN", "")
+    WHATSAPP_PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
+    WHATSAPP_RECIPIENT_NUMBER = os.getenv("WHATSAPP_RECIPIENT_NUMBER", "")
+    WHATSAPP_GRAPH_API_VERSION = os.getenv("WHATSAPP_GRAPH_API_VERSION", "v23.0")
+    WHATSAPP_TEMPLATE_NAME = os.getenv("WHATSAPP_TEMPLATE_NAME", "")
+    WHATSAPP_TEMPLATE_LANGUAGE = os.getenv("WHATSAPP_TEMPLATE_LANGUAGE", "en")
+    WHATSAPP_WEBHOOK_SECRET = os.getenv(
+        "WHATSAPP_WEBHOOK_VERIFY_TOKEN", os.getenv("WHATSAPP_WEBHOOK_SECRET", "")
+    )
+    WHATSAPP_WEBHOOK_VERIFY_TOKEN = os.getenv("WHATSAPP_WEBHOOK_VERIFY_TOKEN", "")
+    WHATSAPP_APP_SECRET = os.getenv("WHATSAPP_APP_SECRET", "")
+    GMAIL_WEBHOOK_SECRET = os.getenv("GMAIL_WEBHOOK_SECRET", "")
+    OUTBOX_MAX_ATTEMPTS = int(os.getenv("OUTBOX_MAX_ATTEMPTS", "8"))
+    OUTBOX_RETRY_BASE_SECONDS = int(os.getenv("OUTBOX_RETRY_BASE_SECONDS", "30"))
 
     @classmethod
     def validate_runtime_secrets(cls):
@@ -39,3 +58,24 @@ class Config:
             not cls.SECRET_KEY or cls.SECRET_KEY == "replace-with-a-long-random-secret"
         ):
             raise RuntimeError("A strong SECRET_KEY must be configured in production.")
+
+    @classmethod
+    def validate_integration_config(cls, *, require_gmail=False, require_whatsapp=False):
+        missing = []
+        if require_gmail:
+            if not cls.GMAIL_CREDENTIALS_FILE:
+                missing.append("GMAIL_CREDENTIALS_FILE")
+            if not cls.GMAIL_TOKEN_FILE:
+                missing.append("GMAIL_TOKEN_FILE")
+            if not cls.GMAIL_COMPANY_ID:
+                missing.append("GMAIL_COMPANY_ID")
+        if require_whatsapp:
+            for name in (
+                "WHATSAPP_ACCESS_TOKEN",
+                "WHATSAPP_PHONE_NUMBER_ID",
+                "WHATSAPP_RECIPIENT_NUMBER",
+                "WHATSAPP_TEMPLATE_NAME",
+            ):
+                if not getattr(cls, name, ""):
+                    missing.append(name)
+        return missing

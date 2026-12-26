@@ -52,6 +52,8 @@
 - Next.js customer catalogue and enquiry history portal.
 - Flutter login, company selection, dashboard and searchable live API module lists.
 - Secret-authenticated WhatsApp and Gmail webhook handlers.
+- Gmail OAuth polling and mill-email parsing with database idempotency.
+- Official Meta WhatsApp Cloud API sender with canonical outbox, retries and attempt logs.
 - Mock outbox processor for provider integration retries.
 - Read-only reconciliation of the live Neon validation branch.
 - Migration guard rejects the owner and runtime roles as migration authorities.
