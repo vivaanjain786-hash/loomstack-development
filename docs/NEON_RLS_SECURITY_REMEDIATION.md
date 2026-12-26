@@ -63,12 +63,11 @@ context GUC. It fails closed on malformed or invalid values.
 
 The key must be URL-safe base64 for at least 32 random bytes, provisioned
 outside Git and stored in the deployment secret manager and the private
-database key table. The current environment has no configured
-`DATABASE_CONTEXT_SIGNING_KEY`. Applying the draft before securely provisioning
-the same key on both sides would make all signed-context policies deny access.
-Do not put the key into the SQL file, a migration literal, test fixture, or log.
-Key rotation needs an overlap plan and must not delete the previous key until
-old signed transactions expire.
+database key table. The app environment now contains a valid key, but Neon
+currently reports zero active private database keys. Signed-context policies
+therefore still fail closed. Do not put the key into SQL, a migration literal,
+test fixture, or log. Key rotation needs an overlap plan and must not delete the
+previous key until old signed transactions expire.
 
 Direct holders of `loomstack_app` cannot create a valid signature with only
 database credentials. The function is SECURITY DEFINER with a fixed search
@@ -76,6 +75,24 @@ path and reads the key table; PUBLIC and the application role have no table
 access. It is granted only function execution to `loomstack_app`. This does
 not defend against compromise of the Flask signing secret, database owner, or
 the secret manager. Avoid logging signed payloads and signatures.
+
+### Provision the key on the validation branch
+
+The app URL must remain `loomstack_app` for tests. For the one-time database
+insert, set `LOOMSTACK_VALIDATION_PROVISION_DATABASE_URL` privately in
+`backend/.env` to a privileged connection for the exact validation branch.
+Do not paste either value into chat or a SQL editor. Then run from `backend`:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\provision_context_signing_key.py
+```
+
+The script checks project, branch, and database identity, requires INSERT
+privilege on the private key table, and uses a bound parameter. It inserts only
+when there is no active key; it is idempotent for the same key and refuses to
+replace a different active key. It never prints the connection string or key.
+The privileged URL is used only by this script, never by the integration test
+runner.
 
 ## Integration test gates and synthetic fixtures
 
@@ -147,7 +164,7 @@ It has not been applied and needs separate approval.
 | Customer account and portal RLS flags | PASSED (enabled and forced on account, identity, and portal membership tables) |
 | Configured backend URL runtime role | PASSED (read-only check: `loomstack_app`, target branch, non-superuser, `BYPASSRLS=false`) |
 | Signed-context and integration-gate local tests | PASSED (8 passed; 7 live tests explicitly skipped) |
-| Seven Neon integration tests | NOT RUN; no app-role URL, signer key, or fixture IDs |
-| Positive company/customer isolation | NOT VERIFIED; no synthetic fixtures and no active signing key |
+| Seven Neon integration tests | SKIPPED by opt-in gate; local key is set but no active DB key or fixture IDs |
+| Positive company/customer isolation | NOT VERIFIED; no synthetic fixtures and no active DB signing key |
 | Full backend suite | PASSED (121 passed, 7 skipped) |
 | Full Ruff | PASSED |
