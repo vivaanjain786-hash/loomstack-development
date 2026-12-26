@@ -19,6 +19,7 @@ from app.domain.procurement import (
     validate_purchase_quantity,
     validate_receipt_quantities,
 )
+from app.security.idempotency import claim_business_event
 from app.security.tenant_context import (
     get_db_connection,
     get_security_context,
@@ -37,6 +38,148 @@ def _row(row):
         elif isinstance(value, Decimal):
             result[key] = str(value)
     return result
+
+
+def _reserve_sales_order_stock(connection, context, order_id, version_id, reservation_id):
+    lines = list(
+        connection.execute(
+            text("""
+            SELECT design_id, shade_id, ordered_metres,
+                   ordered_taka_count, ordered_roll_count
+            FROM public.sales_order_line WHERE order_version_id=:version_id
+        """),
+            {"version_id": version_id},
+        ).mappings()
+    )
+    groups = {}
+    for line in lines:
+        key = (line["design_id"], line["shade_id"])
+        group = groups.setdefault(key, {"takas": 0, "rolls": 0, "metres": Decimal("0")})
+        group["takas"] += int(line["ordered_taka_count"] or 0)
+        group["rolls"] += int(line["ordered_roll_count"] or 0)
+        group["metres"] += Decimal(str(line["ordered_metres"] or 0))
+    reserved_rows = list(
+        connection.execute(
+            text("""
+            SELECT u.design_id, u.shade_id, u.unit_type,
+                   COUNT(*) AS unit_count, SUM(COALESCE(u.measured_metres, 0)) AS metres
+            FROM public.inventory_reservation r
+            JOIN public.reservation_unit ru USING (reservation_id)
+            JOIN public.inventory_unit u USING (unit_id)
+            WHERE r.company_id=:company_id AND r.sales_order_id=:order_id
+              AND r.status='ACTIVE' AND u.unit_status='RESERVED'
+            GROUP BY u.design_id, u.shade_id, u.unit_type
+        """),
+            {"company_id": context.company_id, "order_id": order_id},
+        ).mappings()
+    )
+    reserved = {}
+    for row in reserved_rows:
+        key = (row["design_id"], row["shade_id"])
+        current = reserved.setdefault(key, {"takas": 0, "rolls": 0, "metres": Decimal("0")})
+        current["takas" if row["unit_type"] == "TAKA" else "rolls"] += int(row["unit_count"])
+        current["metres"] += Decimal(str(row["metres"] or 0))
+
+    added_units = 0
+    added_metres = Decimal("0")
+    backordered = {"takas": 0, "rolls": 0, "metres": Decimal("0")}
+    for (design_id, shade_id), target in groups.items():
+        current = reserved.get(
+            (design_id, shade_id), {"takas": 0, "rolls": 0, "metres": Decimal("0")}
+        )
+        for unit_type, field in (("TAKA", "takas"), ("ROLL", "rolls")):
+            missing = max(0, target[field] - current[field])
+            available = (
+                list(
+                    connection.execute(
+                        text("""
+                    SELECT unit_id, measured_metres FROM public.inventory_unit
+                    WHERE company_id=:company_id AND design_id=:design_id
+                      AND (:shade_id IS NULL OR shade_id=:shade_id)
+                      AND unit_type=:unit_type AND unit_status='AVAILABLE'
+                    ORDER BY created_at, unit_id
+                    LIMIT :needed FOR UPDATE SKIP LOCKED
+                """),
+                        {
+                            "company_id": context.company_id,
+                            "design_id": design_id,
+                            "shade_id": shade_id,
+                            "unit_type": unit_type,
+                            "needed": missing,
+                        },
+                    ).mappings()
+                )
+                if missing
+                else []
+            )
+            for unit in available:
+                connection.execute(
+                    text(
+                        "INSERT INTO public.reservation_unit (reservation_id, unit_id) "
+                        "VALUES (:reservation_id, :unit_id)"
+                    ),
+                    {"reservation_id": reservation_id, "unit_id": unit["unit_id"]},
+                )
+                connection.execute(
+                    text(
+                        "UPDATE public.inventory_unit SET unit_status='RESERVED' "
+                        "WHERE unit_id=:id AND company_id=:company_id "
+                        "AND unit_status='AVAILABLE'"
+                    ),
+                    {"id": unit["unit_id"], "company_id": context.company_id},
+                )
+                added_units += 1
+                added_metres += Decimal(str(unit["measured_metres"] or 0))
+            backordered[field] += missing - len(available)
+        if target["takas"] == 0 and target["rolls"] == 0 and target["metres"] > current["metres"]:
+            missing_metres = target["metres"] - current["metres"]
+            candidates = list(
+                connection.execute(
+                    text("""
+                    SELECT unit_id, measured_metres FROM public.inventory_unit
+                    WHERE company_id=:company_id AND design_id=:design_id
+                      AND (:shade_id IS NULL OR shade_id=:shade_id)
+                      AND unit_status='AVAILABLE'
+                    ORDER BY created_at, unit_id FOR UPDATE SKIP LOCKED
+                """),
+                    {
+                        "company_id": context.company_id,
+                        "design_id": design_id,
+                        "shade_id": shade_id,
+                    },
+                ).mappings()
+            )
+            reserved_metres = Decimal("0")
+            for unit in candidates:
+                connection.execute(
+                    text(
+                        "INSERT INTO public.reservation_unit (reservation_id, unit_id) "
+                        "VALUES (:reservation_id, :unit_id)"
+                    ),
+                    {"reservation_id": reservation_id, "unit_id": unit["unit_id"]},
+                )
+                connection.execute(
+                    text(
+                        "UPDATE public.inventory_unit SET unit_status='RESERVED' "
+                        "WHERE unit_id=:id AND company_id=:company_id "
+                        "AND unit_status='AVAILABLE'"
+                    ),
+                    {"id": unit["unit_id"], "company_id": context.company_id},
+                )
+                unit_metres_value = Decimal(str(unit["measured_metres"] or 0))
+                reserved_metres += unit_metres_value
+                added_metres += unit_metres_value
+                added_units += 1
+                if reserved_metres >= missing_metres:
+                    break
+            backordered["metres"] += max(Decimal("0"), missing_metres - reserved_metres)
+    return {
+        "added_units": added_units,
+        "added_metres": added_metres,
+        "backordered_takas": backordered["takas"],
+        "backordered_rolls": backordered["rolls"],
+        "backordered_metres": backordered["metres"],
+    }
 
 
 @operations_bp.get("/procurement/orders")
@@ -239,7 +382,45 @@ def create_purchase_order():
     if supplier_name is None:
         return jsonify(error={"code": "NOT_FOUND", "message": "Active supplier not found"}), 404
 
-    po_id = uuid4()
+    claim = claim_business_event(
+        connection,
+        company_id=context.company_id,
+        event_type="PURCHASE_ORDER_CREATED",
+        source_type="PURCHASE_ORDER",
+        payload=payload,
+    )
+    if claim.missing_key:
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    if claim.conflict:
+        return jsonify(
+            error={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Key was already used for another operation",
+            }
+        ), 409
+    po_id = claim.source_id
+    if claim.replay:
+        row = (
+            connection.execute(
+                text(
+                    "SELECT po_id, company_id, po_number, status, current_version, created_at "
+                    "FROM public.procurement_order WHERE po_id=:id AND company_id=:company_id"
+                ),
+                {"id": po_id, "company_id": context.company_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            return jsonify(
+                error={
+                    "code": "IDEMPOTENCY_RECORD_MISSING",
+                    "message": "Purchase order replay target is missing",
+                }
+            ), 409
+        return jsonify(_row(row))
     version_id = uuid4()
     now = datetime.now(UTC)
     connection.execute(
@@ -402,7 +583,46 @@ def create_receipt():
     if po is None:
         return jsonify(error={"code": "NOT_FOUND", "message": "Purchase order not found"}), 404
 
-    receipt_id = uuid4()
+    claim = claim_business_event(
+        connection,
+        company_id=context.company_id,
+        event_type="GOODS_RECEIPT_CREATED",
+        source_type="GOODS_RECEIPT",
+        payload=payload,
+    )
+    if claim.missing_key:
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    if claim.conflict:
+        return jsonify(
+            error={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Key was already used for a different operation",
+            }
+        ), 409
+    receipt_id = claim.source_id
+    if claim.replay:
+        row = (
+            connection.execute(
+                text(
+                    "SELECT receipt_id, company_id, po_id, received_at, status, notes "
+                    "FROM public.goods_receipt WHERE receipt_id=:id AND company_id=:company_id"
+                ),
+                {"id": receipt_id, "company_id": context.company_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            return jsonify(
+                error={
+                    "code": "IDEMPOTENCY_RECORD_MISSING",
+                    "message": "Receipt replay target is missing",
+                }
+            ), 409
+        return jsonify(_row(row))
+
     now = datetime.now(UTC)
     connection.execute(
         text(
@@ -1002,8 +1222,9 @@ def list_sales_orders():
 def create_sales_order():
     payload = request.get_json(silent=True) or {}
     customer_account_id = payload.get("customer_account_id")
+    enquiry_id = payload.get("enquiry_id")
     lines = payload.get("lines")
-    if not customer_account_id or not isinstance(lines, list) or not lines:
+    if (not customer_account_id and not enquiry_id) or not isinstance(lines, list) or not lines:
         return jsonify(
             error={
                 "code": "VALIDATION_ERROR",
@@ -1013,6 +1234,32 @@ def create_sales_order():
 
     connection = get_db_connection()
     context = get_security_context()
+    enquiry = None
+    if enquiry_id:
+        enquiry = (
+            connection.execute(
+                text("""
+                SELECT enquiry_id, customer_account_id, status, source_reference
+                FROM public.sales_enquiry
+                WHERE enquiry_id=:enquiry_id AND company_id=:company_id
+            """),
+                {"enquiry_id": enquiry_id, "company_id": context.company_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if enquiry is None:
+            return jsonify(
+                error={"code": "NOT_FOUND", "message": "Customer enquiry not found"}
+            ), 404
+        if customer_account_id and str(customer_account_id) != str(enquiry["customer_account_id"]):
+            return jsonify(
+                error={
+                    "code": "ENQUIRY_CUSTOMER_MISMATCH",
+                    "message": "Order customer differs from enquiry customer",
+                }
+            ), 409
+        customer_account_id = enquiry["customer_account_id"]
     account = connection.execute(
         text(
             """
@@ -1027,7 +1274,50 @@ def create_sales_order():
     if account is None:
         return jsonify(error={"code": "NOT_FOUND", "message": "Customer account not found"}), 404
 
-    order_id = uuid4()
+    claim = claim_business_event(
+        connection,
+        company_id=context.company_id,
+        event_type="SALES_ORDER_CREATED",
+        source_type="SALES_ORDER",
+        payload=payload,
+    )
+    if claim.missing_key:
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    if claim.conflict:
+        return jsonify(
+            error={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Key was already used for a different operation",
+            }
+        ), 409
+    order_id = claim.source_id
+    if claim.replay:
+        row = (
+            connection.execute(
+                text(
+                    "SELECT sales_order_id, company_id, customer_account_id, agent_id, "
+                    "status, created_at "
+                    "FROM public.sales_order WHERE sales_order_id=:id AND company_id=:company_id"
+                ),
+                {"id": order_id, "company_id": context.company_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            return jsonify(
+                error={
+                    "code": "IDEMPOTENCY_RECORD_MISSING",
+                    "message": "Order replay target is missing",
+                }
+            ), 409
+        return jsonify(_row(row))
+    if enquiry is not None and enquiry["status"] != "OPEN":
+        return jsonify(
+            error={"code": "ENQUIRY_NOT_OPEN", "message": "Only open enquiries can be converted"}
+        ), 409
     version_id = uuid4()
     connection.execute(
         text(
@@ -1098,6 +1388,22 @@ def create_sales_order():
                 "description": line.get("description", ""),
             },
         )
+    if enquiry is not None:
+        reference = enquiry["source_reference"] or {}
+        if isinstance(reference, str):
+            reference = json.loads(reference)
+        connection.execute(
+            text("""
+                UPDATE public.sales_enquiry
+                SET status='CONVERTED', source_reference=CAST(:reference AS JSONB)
+                WHERE enquiry_id=:enquiry_id AND company_id=:company_id AND status='OPEN'
+            """),
+            {
+                "reference": json.dumps({**reference, "converted_sales_order_id": str(order_id)}),
+                "enquiry_id": enquiry_id,
+                "company_id": context.company_id,
+            },
+        )
     row = (
         connection.execute(
             text(
@@ -1136,6 +1442,28 @@ def approve_sales_order(order_id):
     )
     if order is None:
         return jsonify(error={"code": "NOT_FOUND", "message": "Sales order not found"}), 404
+    claim = claim_business_event(
+        connection,
+        company_id=context.company_id,
+        event_type="SALES_ORDER_APPROVED",
+        source_type="SALES_ORDER",
+        payload={"sales_order_id": str(order_id)},
+    )
+    if claim.missing_key:
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    if claim.conflict:
+        return jsonify(
+            error={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Key was already used for a different operation",
+            }
+        ), 409
+    if claim.replay:
+        return jsonify(
+            {"sales_order_id": str(order_id), "status": order["status"], "duplicate": True}
+        )
     if order["status"] != "DRAFT":
         return jsonify(
             error={"code": "INVALID_STATUS", "message": "Only draft orders can be approved"}
@@ -1182,129 +1510,129 @@ def approve_sales_order(order_id):
             "created_by": context.user_id,
         },
     )
-    reserved = 0
-    reserved_metres = Decimal("0")
-    lines = connection.execute(
-        text(
-            """
-            SELECT order_line_id, design_id, shade_id, ordered_metres,
-                   ordered_taka_count, ordered_roll_count
-            FROM public.sales_order_line
-            WHERE order_version_id = :version_id
-            """
-        ),
-        {"version_id": version},
-    ).mappings()
-    for line in lines:
-        needed_takas = int(line["ordered_taka_count"] or 0)
-        needed_rolls = int(line["ordered_roll_count"] or 0)
-        required_metres = Decimal(str(line["ordered_metres"] or 0))
-        selected_units = []
-        for unit_type, needed in (("TAKA", needed_takas), ("ROLL", needed_rolls)):
-            if not needed:
-                continue
-            typed_units = list(
-                connection.execute(
-                    text("""
-                    SELECT unit_id, measured_metres FROM public.inventory_unit
-                    WHERE company_id=:company_id AND design_id=:design_id
-                      AND (:shade_id IS NULL OR shade_id=:shade_id)
-                      AND unit_type=:unit_type AND unit_status='AVAILABLE'
-                    ORDER BY created_at, unit_id
-                    LIMIT :needed FOR UPDATE SKIP LOCKED
-                """),
-                    {
-                        "company_id": context.company_id,
-                        "design_id": line["design_id"],
-                        "shade_id": line["shade_id"],
-                        "unit_type": unit_type,
-                        "needed": needed,
-                    },
-                ).mappings()
-            )
-            if len(typed_units) != needed:
-                return jsonify(
-                    error={
-                        "code": "INSUFFICIENT_STOCK",
-                        "message": (
-                            "Order cannot be approved without reserving every requested "
-                            "taka and roll"
-                        ),
-                    }
-                ), 409
-            selected_units.extend(typed_units)
-        if needed_takas == 0 and needed_rolls == 0 and required_metres > 0:
-            metre_units = list(
-                connection.execute(
-                    text("""
-                    SELECT unit_id, measured_metres FROM public.inventory_unit
-                    WHERE company_id=:company_id AND design_id=:design_id
-                      AND (:shade_id IS NULL OR shade_id=:shade_id)
-                      AND unit_status='AVAILABLE'
-                    ORDER BY created_at, unit_id
-                    FOR UPDATE SKIP LOCKED
-                """),
-                    {
-                        "company_id": context.company_id,
-                        "design_id": line["design_id"],
-                        "shade_id": line["shade_id"],
-                    },
-                ).mappings()
-            )
-            selected_units = []
-            line_metres = Decimal("0")
-            for candidate in metre_units:
-                selected_units.append(candidate)
-                line_metres += Decimal(str(candidate["measured_metres"] or 0))
-                if line_metres >= required_metres:
-                    break
-            if line_metres < required_metres:
-                return jsonify(
-                    error={
-                        "code": "INSUFFICIENT_STOCK",
-                        "message": (
-                            "Order cannot be approved without reserving the requested metres"
-                        ),
-                    }
-                ), 409
-        for selected in selected_units:
-            unit_id = selected["unit_id"]
-            connection.execute(
-                text(
-                    """
-                    INSERT INTO public.reservation_unit (reservation_id, unit_id)
-                    VALUES (:reservation_id, :unit_id)
-                    """
-                ),
-                {"reservation_id": reservation_id, "unit_id": unit_id},
-            )
-            connection.execute(
-                text(
-                    """
-                    UPDATE public.inventory_unit
-                    SET unit_status = 'RESERVED'
-                    WHERE unit_id = :unit_id
-                    """
-                ),
-                {"unit_id": unit_id},
-            )
-            reserved += 1
-            reserved_metres += Decimal(str(selected["measured_metres"] or 0))
+    result = _reserve_sales_order_stock(connection, context, order_id, version, reservation_id)
+    status = (
+        "PARTIAL"
+        if (
+            result["backordered_takas"]
+            or result["backordered_rolls"]
+            or result["backordered_metres"] > 0
+        )
+        else "APPROVED"
+    )
     connection.execute(
         text(
-            "UPDATE public.sales_order SET status = 'APPROVED' "
+            "UPDATE public.sales_order SET status = :status "
             "WHERE sales_order_id = :order_id AND company_id=:company_id"
         ),
-        {"order_id": order_id, "company_id": context.company_id},
+        {"status": status, "order_id": order_id, "company_id": context.company_id},
     )
     return jsonify(
         {
             "sales_order_id": str(order_id),
-            "status": "APPROVED",
-            "reserved_units": reserved,
-            "reserved_metres": str(reserved_metres),
+            "status": status,
+            "reserved_units": result["added_units"],
+            "reserved_metres": str(result["added_metres"]),
+            "backordered_takas": result["backordered_takas"],
+            "backordered_rolls": result["backordered_rolls"],
+            "backordered_metres": str(result["backordered_metres"]),
         }
     )
+
+
+@operations_bp.post("/sales/orders/<uuid:order_id>/reserve-backorder")
+@require_internal_company(permission=("sales", "approve"))
+def reserve_sales_order_backorder(order_id):
+    connection = get_db_connection()
+    context = get_security_context()
+    order = (
+        connection.execute(
+            text("""
+            SELECT sales_order_id, status FROM public.sales_order
+            WHERE sales_order_id=:order_id AND company_id=:company_id
+            FOR UPDATE
+        """),
+            {"order_id": order_id, "company_id": context.company_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if order is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Sales order not found"}), 404
+    claim = claim_business_event(
+        connection,
+        company_id=context.company_id,
+        event_type="SALES_BACKORDER_RESERVED",
+        source_type="SALES_ORDER",
+        payload={"sales_order_id": str(order_id)},
+    )
+    if claim.missing_key:
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    if claim.conflict:
+        return jsonify(
+            error={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Key was already used for a different operation",
+            }
+        ), 409
+    if claim.replay:
+        return jsonify(
+            {"sales_order_id": str(order_id), "status": order["status"], "duplicate": True}
+        )
+    if order["status"] != "PARTIAL":
+        return jsonify(
+            error={
+                "code": "INVALID_STATUS",
+                "message": "Only partially reserved orders have backorders",
+            }
+        ), 409
+    version_id = connection.execute(
+        text("""
+            SELECT order_version_id FROM public.sales_order_version
+            WHERE sales_order_id=:order_id ORDER BY version_no DESC LIMIT 1
+        """),
+        {"order_id": order_id},
+    ).scalar_one()
+    reservation_id = connection.execute(
+        text("""
+            SELECT reservation_id FROM public.inventory_reservation
+            WHERE company_id=:company_id AND sales_order_id=:order_id AND status='ACTIVE'
+            ORDER BY created_at DESC LIMIT 1
+        """),
+        {"company_id": context.company_id, "order_id": order_id},
+    ).scalar_one_or_none()
+    if reservation_id is None:
+        reservation_id = uuid4()
+        connection.execute(
+            text("""
+                INSERT INTO public.inventory_reservation
+                  (reservation_id, company_id, sales_order_id, status, created_at, created_by)
+                VALUES (:id, :company_id, :order_id, 'ACTIVE', now(), :user_id)
+            """),
+            {
+                "id": reservation_id,
+                "company_id": context.company_id,
+                "order_id": order_id,
+                "user_id": context.user_id,
+            },
+        )
+    result = _reserve_sales_order_stock(connection, context, order_id, version_id, reservation_id)
+    still_backordered = (
+        result["backordered_takas"]
+        or result["backordered_rolls"]
+        or result["backordered_metres"] > 0
+    )
+    status = "PARTIAL" if still_backordered else "APPROVED"
+    connection.execute(
+        text(
+            "UPDATE public.sales_order SET status=:status "
+            "WHERE sales_order_id=:id AND company_id=:company_id"
+        ),
+        {"status": status, "id": order_id, "company_id": context.company_id},
+    )
+    return jsonify({"sales_order_id": str(order_id), "status": status, **result})
 
 
 @operations_bp.get("/sales/invoices")
@@ -1591,6 +1919,146 @@ def list_customer_enquiries():
     return jsonify([_row(row) for row in rows])
 
 
+@operations_bp.get("/internal/sales/enquiries")
+@require_internal_company(permission=("sales", "read"))
+def list_internal_enquiries():
+    company_id = get_security_context().company_id
+    rows = (
+        get_db_connection()
+        .execute(
+            text("""
+            SELECT e.enquiry_id, e.company_id, e.customer_account_id,
+                   i.display_name AS customer_name, e.source_channel,
+                   e.source_reference, e.status
+            FROM public.sales_enquiry e
+            JOIN public.customer_company_account a
+              ON a.customer_account_id=e.customer_account_id
+             AND a.company_id=e.company_id
+            JOIN public.customer_identity i USING (customer_identity_id)
+            WHERE e.company_id=:company_id
+            ORDER BY e.enquiry_id DESC
+        """),
+            {"company_id": company_id},
+        )
+        .mappings()
+    )
+    return jsonify([_row(row) for row in rows])
+
+
+@operations_bp.post("/internal/sales/enquiries")
+@require_internal_company(permission=("sales", "write"))
+def create_internal_enquiry():
+    payload = request.get_json(silent=True) or {}
+    customer_id = payload.get("customer_account_id")
+    design_id = payload.get("design_id")
+    quantity = payload.get("quantity")
+    unit = str(payload.get("unit", "METRE")).upper()
+    if not customer_id or not design_id or unit not in {"TAKA", "ROLL", "METRE"}:
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "customer, design and supported quantity unit are required",
+            }
+        ), 400
+    try:
+        amount = Decimal(str(quantity))
+        if not amount.is_finite() or amount <= 0:
+            raise ValueError
+    except Exception:
+        return jsonify(
+            error={"code": "VALIDATION_ERROR", "message": "quantity must be a positive number"}
+        ), 400
+    if unit in {"TAKA", "ROLL"} and amount != amount.to_integral_value():
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "Taka and roll quantities must be whole units",
+            }
+        ), 400
+    context = get_security_context()
+    connection = get_db_connection()
+    account = connection.execute(
+        text(
+            "SELECT 1 FROM public.customer_company_account "
+            "WHERE customer_account_id=:id AND company_id=:company_id "
+            "AND account_status='ACTIVE'"
+        ),
+        {"id": customer_id, "company_id": context.company_id},
+    ).scalar_one_or_none()
+    design = connection.execute(
+        text("SELECT 1 FROM public.fabric_design WHERE design_id=:id AND status='ACTIVE'"),
+        {"id": design_id},
+    ).scalar_one_or_none()
+    if account is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Customer account not found"}), 404
+    if design is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Fabric design not found"}), 404
+    source = {
+        "design_id": str(design_id),
+        "quantity": str(amount),
+        "unit": unit,
+        "note": str(payload.get("note", "")).strip(),
+    }
+    claim = claim_business_event(
+        connection,
+        company_id=context.company_id,
+        event_type="SALES_ENQUIRY_CREATED",
+        source_type="SALES_ENQUIRY",
+        payload=payload,
+    )
+    if claim.missing_key:
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    if claim.conflict:
+        return jsonify(
+            error={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Key was already used for a different operation",
+            }
+        ), 409
+    if claim.replay:
+        return jsonify({"enquiry_id": str(claim.source_id), "status": "OPEN", "duplicate": True})
+    connection.execute(
+        text("""
+            INSERT INTO public.sales_enquiry
+              (enquiry_id, company_id, customer_account_id, source_channel,
+               source_reference, status)
+            VALUES (:id, :company_id, :customer_id, 'INTERNAL', CAST(:reference AS JSONB), 'OPEN')
+        """),
+        {
+            "id": claim.source_id,
+            "company_id": context.company_id,
+            "customer_id": customer_id,
+            "reference": json.dumps(source),
+        },
+    )
+    return jsonify({"enquiry_id": str(claim.source_id), "status": "OPEN"}), 201
+
+
+@operations_bp.post("/internal/sales/enquiries/<uuid:enquiry_id>/close")
+@require_internal_company(permission=("sales", "write"))
+def close_internal_enquiry(enquiry_id):
+    context = get_security_context()
+    changed = (
+        get_db_connection()
+        .execute(
+            text("""
+            UPDATE public.sales_enquiry SET status='CLOSED'
+            WHERE enquiry_id=:id AND company_id=:company_id AND status='OPEN'
+            RETURNING enquiry_id
+        """),
+            {"id": enquiry_id, "company_id": context.company_id},
+        )
+        .scalar_one_or_none()
+    )
+    if changed is None:
+        return jsonify(
+            error={"code": "NOT_FOUND_OR_CLOSED", "message": "Open enquiry not found"}
+        ), 404
+    return jsonify({"enquiry_id": str(enquiry_id), "status": "CLOSED"})
+
+
 @operations_bp.post("/sales/enquiries")
 @require_customer_portal
 def create_customer_enquiry():
@@ -1647,3 +2115,39 @@ def create_customer_enquiry():
             "source_channel": "CUSTOMER_PORTAL",
         }
     ), 201
+
+
+@operations_bp.get("/customers/<uuid:customer_account_id>/history")
+@require_internal_company(permission=("sales", "read"))
+def customer_order_history(customer_account_id):
+    context = get_security_context()
+    connection = get_db_connection()
+    account = connection.execute(
+        text(
+            "SELECT customer_account_id FROM public.customer_company_account "
+            "WHERE customer_account_id=:id AND company_id=:company_id"
+        ),
+        {"id": customer_account_id, "company_id": context.company_id},
+    ).scalar_one_or_none()
+    if account is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Customer account not found"}), 404
+    orders = connection.execute(
+        text("""
+            SELECT so.sales_order_id, so.status, so.created_at,
+                   si.invoice_id, si.invoice_number, si.issue_date, si.grand_total,
+                   COALESCE(SUM(pa.amount) FILTER (WHERE pa.reversed_at IS NULL), 0) AS paid_total,
+                   si.grand_total - COALESCE(
+                       SUM(pa.amount) FILTER (WHERE pa.reversed_at IS NULL), 0
+                   ) AS outstanding
+            FROM public.sales_order so
+            LEFT JOIN public.sales_invoice si
+              ON si.sales_order_id=so.sales_order_id AND si.company_id=so.company_id
+            LEFT JOIN public.payment_allocation pa
+              ON pa.invoice_id=si.invoice_id AND pa.company_id=si.company_id
+            WHERE so.company_id=:company_id AND so.customer_account_id=:customer_id
+            GROUP BY so.sales_order_id, si.invoice_id
+            ORDER BY so.created_at DESC
+        """),
+        {"company_id": context.company_id, "customer_id": customer_account_id},
+    ).mappings()
+    return jsonify([_row(row) for row in orders])
