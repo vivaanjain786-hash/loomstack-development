@@ -1,6 +1,7 @@
 import json
 import re
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
 from flask import Blueprint, jsonify, request
@@ -500,6 +501,7 @@ def record_gmail_message():
             VALUES
               (:email_id, :provider_message_id, :thread_id, :sender,
                :received_at, :subject, CAST(:metadata AS JSONB))
+            ON CONFLICT (provider_message_id) DO NOTHING
             """
         ),
         {
@@ -512,6 +514,13 @@ def record_gmail_message():
             "metadata": json.dumps(payload.get("metadata", {})),
         },
     )
+    email_id = connection.execute(
+        text(
+            "SELECT email_id FROM public.email_message "
+            "WHERE provider_message_id=:provider_message_id"
+        ),
+        {"provider_message_id": provider_message_id},
+    ).scalar_one()
     return jsonify(
         {
             "email_id": str(email_id),
@@ -621,6 +630,147 @@ def create_whatsapp_notification():
             "provider_status_is_delivery_proof": False,
         }
     ), 201
+
+
+@integrations_bp.post("/gmail/messages/<provider_message_id>/process-procurement-confirmation")
+@require_internal_company(permission=("procurement", "write"))
+def process_gmail_procurement_confirmation(provider_message_id):
+    connection = get_db_connection()
+    context = get_security_context()
+    email = (
+        connection.execute(
+            text(
+                "SELECT email_id, metadata FROM public.email_message WHERE provider_message_id=:id"
+            ),
+            {"id": provider_message_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if email is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Gmail message not found"}), 404
+    metadata = email["metadata"] or {}
+    if isinstance(metadata, str):
+        metadata = json.loads(metadata)
+    confirmation = metadata.get("procurement_confirmation", metadata)
+    po_id = confirmation.get("po_id")
+    lines = confirmation.get("lines")
+    if not po_id or not isinstance(lines, list) or not lines:
+        return jsonify(
+            error={
+                "code": "INVALID_CONFIRMATION",
+                "message": "Gmail metadata needs po_id and lines",
+            }
+        ), 400
+    existing = (
+        connection.execute(
+            text("""
+            SELECT confirmation_id, status FROM public.supplier_confirmation
+            WHERE email_message_id=:email_id
+        """),
+            {"email_id": provider_message_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if existing is not None:
+        return jsonify(
+            {
+                "confirmation_id": str(existing["confirmation_id"]),
+                "status": existing["status"],
+                "duplicate": True,
+            }
+        )
+    po = connection.execute(
+        text(
+            "SELECT po_id FROM public.procurement_order "
+            "WHERE po_id=:po_id AND company_id=:company_id"
+        ),
+        {"po_id": po_id, "company_id": context.company_id},
+    ).scalar_one_or_none()
+    if po is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Purchase order not found"}), 404
+    valid_lines = []
+    for line in lines:
+        if not isinstance(line, dict):
+            return jsonify(
+                error={
+                    "code": "INVALID_CONFIRMATION",
+                    "message": "Confirmation lines must be objects",
+                }
+            ), 400
+        po_line = connection.execute(
+            text("""
+                SELECT po_line_id FROM public.procurement_order_line
+                WHERE po_line_id=:line_id AND po_id=:po_id AND company_id=:company_id
+            """),
+            {"line_id": line.get("po_line_id"), "po_id": po_id, "company_id": context.company_id},
+        ).scalar_one_or_none()
+        if po_line is None:
+            return jsonify(
+                error={"code": "INVALID_PO_LINE", "message": "Confirmation line is outside this PO"}
+            ), 409
+        for field in ("confirmed_metres", "confirmed_taka_count", "confirmed_roll_count"):
+            value = line.get(field)
+            if value is not None:
+                try:
+                    numeric = Decimal(str(value))
+                except InvalidOperation:
+                    return jsonify(
+                        error={"code": "VALIDATION_ERROR", "message": f"{field} must be numeric"}
+                    ), 400
+                if numeric < 0 or (
+                    field in {"confirmed_taka_count", "confirmed_roll_count"}
+                    and numeric != numeric.to_integral_value()
+                ):
+                    return jsonify(
+                        error={"code": "VALIDATION_ERROR", "message": f"{field} is invalid"}
+                    ), 400
+        valid_lines.append((po_line, line))
+    confirmation_id = uuid4()
+    now = datetime.now(UTC)
+    connection.execute(
+        text("""
+            INSERT INTO public.supplier_confirmation
+              (confirmation_id, po_id, email_message_id, email_thread_id,
+               confirmed_at, promised_delivery_date, source_document_id,
+               raw_payload, reviewed_by, reviewed_at, status)
+            VALUES (:id, :po_id, :email_id, :thread_id, :now, :promised_date,
+                    :document_id, CAST(:payload AS JSONB), NULL, NULL, 'PENDING_REVIEW')
+        """),
+        {
+            "id": confirmation_id,
+            "po_id": po_id,
+            "email_id": provider_message_id,
+            "thread_id": email["metadata"].get("thread_id")
+            if isinstance(email["metadata"], dict)
+            else None,
+            "now": now,
+            "promised_date": confirmation.get("promised_delivery_date"),
+            "document_id": confirmation.get("source_document_id"),
+            "payload": json.dumps(confirmation),
+        },
+    )
+    for po_line_id, line in valid_lines:
+        connection.execute(
+            text("""
+                INSERT INTO public.supplier_confirmation_line
+                  (confirmation_line_id, confirmation_id, po_line_id,
+                   confirmed_metres, confirmed_taka_count, confirmed_roll_count, raw_description)
+                VALUES (:line_id, :confirmation_id, :po_line_id,
+                        :metres, :takas, :rolls, :description)
+            """),
+            {
+                "line_id": uuid4(),
+                "confirmation_id": confirmation_id,
+                "po_line_id": po_line_id,
+                "metres": line.get("confirmed_metres"),
+                "takas": line.get("confirmed_taka_count"),
+                "rolls": line.get("confirmed_roll_count", 0),
+                "description": line.get("raw_description"),
+            },
+        )
+    return jsonify({"confirmation_id": str(confirmation_id), "status": "PENDING_REVIEW"}), 201
 
 
 @integrations_bp.post("/barcode/resolve")
