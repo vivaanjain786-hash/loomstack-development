@@ -13,6 +13,7 @@ class Config:
     SECRET_KEY = os.getenv("SECRET_KEY", "")
     DATABASE_URL = os.getenv("DATABASE_URL", "")
     DATABASE_RUNTIME_ROLE = os.getenv("DATABASE_RUNTIME_ROLE", "loomstack_app")
+    DATABASE_CONTEXT_SIGNING_KEY = os.getenv("DATABASE_CONTEXT_SIGNING_KEY", "")
     SQLALCHEMY_ECHO = os.getenv("SQLALCHEMY_ECHO", "false").lower() == "true"
     CORS_ORIGINS = tuple(
         item.strip() for item in os.getenv("CORS_ORIGINS", "").split(",") if item.strip()

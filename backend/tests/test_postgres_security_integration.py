@@ -8,6 +8,7 @@ from sqlalchemy import text
 
 from app import create_app
 from app.extensions import get_engine
+from app.security.signed_context import sign_transaction_context
 from migrations.target_guard import assert_validation_target
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
@@ -18,6 +19,43 @@ VALIDATION_DATABASE_URL = (
 RUN_POSTGRES_INTEGRATION = (
     os.getenv("LOOMSTACK_RUN_POSTGRES_INTEGRATION") == "1" and bool(VALIDATION_DATABASE_URL)
 )
+RLS_FIXTURE_FIELDS = (
+    "user_id",
+    "tenant_id",
+    "company_id",
+    "other_company_id",
+    "revoked_company_user_id",
+    "revoked_company_tenant_id",
+    "revoked_company_id",
+    "account_id",
+    "other_account_id",
+    "revoked_user_id",
+    "revoked_account_id",
+)
+if os.getenv("LOOMSTACK_RUN_POSTGRES_INTEGRATION") == "1":
+    if not VALIDATION_DATABASE_URL:
+        raise pytest.UsageError(
+            "LOOMSTACK_RUN_POSTGRES_INTEGRATION=1 requires a validation database URL."
+        )
+    from sqlalchemy.engine import make_url
+
+    if make_url(VALIDATION_DATABASE_URL).username != "loomstack_app":
+        raise pytest.UsageError(
+            "Neon integration tests require a connection authenticated as loomstack_app."
+        )
+    if not os.getenv("DATABASE_CONTEXT_SIGNING_KEY"):
+        raise pytest.UsageError(
+            "Neon integration tests require DATABASE_CONTEXT_SIGNING_KEY for signed context."
+        )
+    missing_fixture_ids = [
+        f"LOOMSTACK_RLS_TEST_{name.upper()}"
+        for name in RLS_FIXTURE_FIELDS
+        if not os.getenv(f"LOOMSTACK_RLS_TEST_{name.upper()}")
+    ]
+    if missing_fixture_ids:
+        raise pytest.UsageError(
+            "Neon integration fixtures are incomplete: " + ", ".join(missing_fixture_ids)
+        )
 
 pytestmark = pytest.mark.skipif(
     not RUN_POSTGRES_INTEGRATION,
@@ -34,6 +72,8 @@ CONTEXT = {
     "loomstack.company_id": str(UUID("b1717898-6863-469e-99ae-f4f1c91111a4")),
     "loomstack.customer_account_id": str(UUID("98ee7832-4c33-4d24-8ff5-8dad0717d652")),
     "loomstack.principal_type": "customer",
+    "loomstack.context_payload": "",
+    "loomstack.context_signature": "",
 }
 
 
@@ -90,6 +130,32 @@ def _set_context(connection, **values):
         )
 
 
+def _set_signed_context(connection, **values):
+    _set_context(connection, **values)
+    context = {
+        key: str(values.get(key.removeprefix("loomstack."), "") or "")
+        for key in CONTEXT
+        if not key.startswith("loomstack.context_")
+    }
+    context.setdefault("loomstack.tenant_id", "")
+    context.setdefault("loomstack.customer_account_id", "")
+    pid = connection.execute(text("SELECT pg_backend_pid()")).scalar_one()
+    signed = sign_transaction_context(
+        os.environ["DATABASE_CONTEXT_SIGNING_KEY"],
+        user_id=context["loomstack.user_id"],
+        tenant_id=context["loomstack.tenant_id"] or None,
+        company_id=context["loomstack.company_id"],
+        customer_account_id=context["loomstack.customer_account_id"] or None,
+        principal_type=context["loomstack.principal_type"],
+        backend_pid=pid,
+    )
+    _set_context(
+        connection,
+        context_payload=signed.payload,
+        context_signature=signed.signature,
+    )
+
+
 def _fixture_ids(*names):
     values = {}
     missing = []
@@ -104,9 +170,7 @@ def _fixture_ids(*names):
         except ValueError:
             pytest.fail(f"{env_name} must contain a UUID.")
     if missing:
-        pytest.skip(
-            "Read-only PostgreSQL access fixtures are not configured: " + ", ".join(missing)
-        )
+        pytest.fail("Missing Neon RLS fixtures: " + ", ".join(missing))
     return values
 
 
@@ -134,6 +198,10 @@ def test_postgres_transaction_local_context_resets_after_commit_and_rollback(pos
                 text("SELECT set_config(:setting, :value, true)"),
                 {"setting": setting, "value": value},
             )
+        valid_unsigned_context = connection.execute(
+            text("SELECT public.loomstack_context_is_valid()")
+        ).scalar_one()
+        assert valid_unsigned_context is False
         assert {setting: _read_context(connection, setting) for setting in CONTEXT} == CONTEXT
         transaction.commit()
 
@@ -172,9 +240,11 @@ def test_postgres_company_rows_are_denied_without_context(postgres_engine):
 
 
 def test_postgres_company_access_allows_member_and_denies_other_company(postgres_engine):
-    fixture_ids = _fixture_ids("user_id", "tenant_id", "company_id", "other_company_id")
+    fixture_ids = _fixture_ids(
+        "user_id", "tenant_id", "company_id", "other_company_id", "revoked_company_user_id"
+    )
     with postgres_engine.connect() as connection, connection.begin():
-        _set_context(
+        _set_signed_context(
             connection,
             user_id=fixture_ids["user_id"],
             tenant_id=fixture_ids["tenant_id"],
@@ -190,9 +260,15 @@ def test_postgres_company_access_allows_member_and_denies_other_company(postgres
             text("SELECT company_id FROM public.company WHERE company_id = :company_id"),
             {"company_id": fixture_ids["other_company_id"]},
         ).scalar_one_or_none()
+        _set_context(connection, user_id=fixture_ids["revoked_company_user_id"])
+        forged_user_company = connection.execute(
+            text("SELECT company_id FROM public.company WHERE company_id = :company_id"),
+            {"company_id": fixture_ids["company_id"]},
+        ).scalar_one_or_none()
 
     assert str(own_company) == fixture_ids["company_id"]
     assert other_company is None
+    assert forged_user_company is None
 
 
 def test_postgres_revoked_company_membership_denies_company_access(postgres_engine):
@@ -200,7 +276,7 @@ def test_postgres_revoked_company_membership_denies_company_access(postgres_engi
         "revoked_company_user_id", "revoked_company_tenant_id", "revoked_company_id"
     )
     with postgres_engine.connect() as connection, connection.begin():
-        _set_context(
+        _set_signed_context(
             connection,
             user_id=fixture_ids["revoked_company_user_id"],
             tenant_id=fixture_ids["revoked_company_tenant_id"],
@@ -218,10 +294,10 @@ def test_postgres_revoked_company_membership_denies_company_access(postgres_engi
 
 def test_postgres_customer_account_access_denies_another_account(postgres_engine):
     fixture_ids = _fixture_ids(
-        "user_id", "tenant_id", "company_id", "account_id", "other_account_id"
+        "user_id", "tenant_id", "company_id", "other_company_id", "account_id", "other_account_id"
     )
     with postgres_engine.connect() as connection, connection.begin():
-        _set_context(
+        _set_signed_context(
             connection,
             user_id=fixture_ids["user_id"],
             tenant_id=fixture_ids["tenant_id"],
@@ -249,15 +325,24 @@ def test_postgres_customer_account_access_denies_another_account(postgres_engine
             ),
             {"account_id": fixture_ids["other_account_id"]},
         ).scalar_one_or_none()
+        _set_context(connection, company_id=fixture_ids["other_company_id"])
+        forged_company_account = connection.execute(
+            text(
+                "SELECT customer_account_id FROM public.customer_company_account "
+                "WHERE customer_account_id = :account_id"
+            ),
+            {"account_id": fixture_ids["account_id"]},
+        ).scalar_one_or_none()
 
     assert str(own_account) == fixture_ids["account_id"]
     assert other_account is None
+    assert forged_company_account is None
 
 
 def test_postgres_revoked_customer_membership_denies_account_access(postgres_engine):
     fixture_ids = _fixture_ids("revoked_user_id", "tenant_id", "company_id", "revoked_account_id")
     with postgres_engine.connect() as connection, connection.begin():
-        _set_context(
+        _set_signed_context(
             connection,
             user_id=fixture_ids["revoked_user_id"],
             tenant_id=fixture_ids["tenant_id"],

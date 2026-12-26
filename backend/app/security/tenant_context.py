@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from app.security.authentication import parse_authenticated_user
+from app.security.signed_context import sign_transaction_context
 
 
 @dataclass(frozen=True)
@@ -302,6 +303,35 @@ def _run_in_context[ViewFunction: Callable[..., Any]](
                 customer_account_id=customer_account_id,
                 principal_type=principal_type,
             )
+            signing_key = current_app.config.get("DATABASE_CONTEXT_SIGNING_KEY", "")
+            if signing_key:
+                try:
+                    backend_pid = connection.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                    signed_context = sign_transaction_context(
+                        signing_key,
+                        user_id=str(context.user_id),
+                        tenant_id=str(context.tenant_id) if context.tenant_id else None,
+                        company_id=str(context.company_id),
+                        customer_account_id=(
+                            str(context.customer_account_id)
+                            if context.customer_account_id
+                            else None
+                        ),
+                        principal_type=context.principal_type,
+                        backend_pid=backend_pid,
+                    )
+                except ValueError:
+                    abort(503, description="Database transaction context signing is misconfigured.")
+                _set_transaction_setting(
+                    connection,
+                    "loomstack.context_payload",
+                    signed_context.payload,
+                )
+                _set_transaction_setting(
+                    connection,
+                    "loomstack.context_signature",
+                    signed_context.signature,
+                )
             g.loomstack_db_connection = connection
             g.loomstack_security_context = context
 
