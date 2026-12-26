@@ -5,6 +5,7 @@ from flask import abort
 
 from app import create_app
 from app.extensions import _validate_runtime_role, get_engine
+from app.security.signed_context import verify_transaction_context
 from app.security.tenant_context import (
     get_db_connection,
     get_security_context,
@@ -26,6 +27,9 @@ class FakeResult:
         self.value = value
 
     def scalar_one_or_none(self):
+        return self.value
+
+    def scalar_one(self):
         return self.value
 
     def one_or_none(self):
@@ -84,6 +88,8 @@ class FakeConnection:
     def execute(self, statement, params=None):
         sql = str(statement)
         self.statements.append((sql, params))
+        if "SELECT pg_backend_pid()" in sql:
+            return FakeResult(4242)
         if "SELECT status FROM public.app_user" in sql:
             self.user_context_at_validation = self.local_context.copy()
             return FakeResult(self.user_status)
@@ -145,6 +151,32 @@ def build_app(*, identity=USER_ID, tenant_valid=True):
     )
     app.extensions["loomstack_engine"] = engine
     return app, engine, connection
+
+
+def assert_context_settings(app, context_settings, expected):
+    assert {name: context_settings.get(name) for name in expected} == expected
+    signing_key = app.config.get("DATABASE_CONTEXT_SIGNING_KEY", "")
+    if not signing_key:
+        assert set(context_settings) == set(expected)
+        return
+
+    assert set(context_settings) == {
+        *expected,
+        "loomstack.context_payload",
+        "loomstack.context_signature",
+    }
+    signed_settings = {
+        name: value
+        for name, value in context_settings.items()
+        if not name.startswith("loomstack.context_")
+    }
+    assert verify_transaction_context(
+        signing_key,
+        payload=context_settings["loomstack.context_payload"],
+        signature=context_settings["loomstack.context_signature"],
+        backend_pid=4242,
+        settings=signed_settings,
+    )
 
 
 def test_unauthenticated_request_is_rejected_before_database_access():
@@ -321,13 +353,17 @@ def test_context_is_transaction_local_and_uses_the_protected_connection():
         for sql, params in connection.statements
         if "set_config(" in sql
     }
-    assert context_settings == {
-        "loomstack.user_id": USER_ID,
-        "loomstack.tenant_id": TENANT_ID,
-        "loomstack.company_id": COMPANY_ID,
-        "loomstack.customer_account_id": "",
-        "loomstack.principal_type": "internal",
-    }
+    assert_context_settings(
+        app,
+        context_settings,
+        {
+            "loomstack.user_id": USER_ID,
+            "loomstack.tenant_id": TENANT_ID,
+            "loomstack.company_id": COMPANY_ID,
+            "loomstack.customer_account_id": "",
+            "loomstack.principal_type": "internal",
+        },
+    )
     assert all("true)" in sql for sql, _params in connection.statements if "set_config(" in sql)
     assert connection.closed
 
@@ -403,13 +439,17 @@ def test_customer_portal_validates_own_account_without_internal_membership():
         for sql, params in connection.statements
         if "set_config(" in sql
     }
-    assert context_settings == {
-        "loomstack.user_id": USER_ID,
-        "loomstack.tenant_id": TENANT_ID,
-        "loomstack.company_id": COMPANY_ID,
-        "loomstack.customer_account_id": ACCOUNT_ID,
-        "loomstack.principal_type": "customer",
-    }
+    assert_context_settings(
+        app,
+        context_settings,
+        {
+            "loomstack.user_id": USER_ID,
+            "loomstack.tenant_id": TENANT_ID,
+            "loomstack.company_id": COMPANY_ID,
+            "loomstack.customer_account_id": ACCOUNT_ID,
+            "loomstack.principal_type": "customer",
+        },
+    )
     assert not any(
         "FROM public.user_company_access AS access" in sql for sql, _params in connection.statements
     )
