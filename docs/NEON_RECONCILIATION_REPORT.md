@@ -110,12 +110,14 @@ integration connection and were not exercised.
 | Backend unit suite | PASSED | 113 passed. |
 | Ruff | PASSED | Full backend lint passed after formatting three pre-existing migration lines. |
 | Migration guard regression tests | PASSED | Included in the backend suite; owner/runtime rejection and legacy-history fail-closed checks passed. |
-| Integration harness configuration | PASSED | Loads `backend/.env`, accepts `DATABASE_URL` or the explicit validation URL, requires opt-in, and checks target identity before test queries. Current environment did not satisfy the gate. |
-| Restricted-role live RLS tests | SKIPPED | Connector rejected role-scoped SQL with `INVALID_ARGUMENT`; local `backend/.env` is absent and no process `DATABASE_URL` is set. |
+| Integration harness configuration | PASSED | Loads `backend/.env`, accepts `DATABASE_URL` or the explicit validation URL, requires opt-in, and checks target identity before test queries. |
+| URL-based read-only connection and target identity | PASSED | Connection matched project `round-sunset-88148264`, branch `br-wandering-bar-bio3699x`, and database `neondb`. No business data was queried. |
+| URL-selected runtime-role verification | FAILED | The configured URL role does not match `loomstack_app`; the connected role has `BYPASSRLS`. The URL is unsafe for runtime-role RLS testing and was not used by the integration suite. |
+| Restricted-role live RLS tests | SKIPPED | The URL role fails the runtime-role check and the explicit integration enable flag is unset. |
 | Solo/Meghaji and two-tenant isolation | SKIPPED | No live runtime-role test connection or canonical tenant fixtures. |
 | Full database lifecycle and rollback/concurrency tests | SKIPPED | Migration baseline and authorized restricted DB test connection are missing. |
 | Query-plan and workload review | SKIPPED | No live workload/query-statistics access was established. |
-| Development branch writes | PASSED (none) | No writes were issued to development, production, or validation. |
+| Development branch writes | PASSED (none) | No writes were issued to development or production. The validation connection used one read-only transaction only. |
 
 ## Promotion status
 

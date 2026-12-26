@@ -43,6 +43,7 @@
 - Read-only reconciliation of the live Neon validation branch.
 - Migration guard rejects the owner and runtime roles as migration authorities.
 - Neon integration tests load `backend/.env`, require explicit opt-in and verify the target before test queries.
+- The URL now resolves to the validation branch, but its selected role mismatches `loomstack_app` and has `BYPASSRLS`; integration tests remain skipped until a restricted runtime URL is configured.
 
 ## Verified
 
