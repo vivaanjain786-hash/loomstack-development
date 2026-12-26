@@ -172,13 +172,14 @@ def confirm_document_upload():
     connection.execute(
         text("""
         INSERT INTO public.document_asset
-          (document_id, storage_key, checksum_sha256, mime_type, byte_size,
+          (document_id, company_id, storage_key, checksum_sha256, mime_type, byte_size,
            uploaded_at, retention_status, original_filename)
-        VALUES (:document_id, :storage_key, :checksum, :mime_type, :byte_size,
+        VALUES (:document_id, :company_id, :storage_key, :checksum, :mime_type, :byte_size,
                 :uploaded_at, 'ACTIVE', :filename)
         """),
         {
             "document_id": document_id,
+            "company_id": context.company_id,
             "storage_key": key,
             "checksum": checksum,
             "mime_type": mime_type,
@@ -278,15 +279,16 @@ def create_ocr_job():
             text(
                 """
             INSERT INTO public.document_asset
-              (document_id, storage_key, checksum_sha256, mime_type, byte_size,
+              (document_id, company_id, storage_key, checksum_sha256, mime_type, byte_size,
                uploaded_at, encryption_key_ref, retention_status, original_filename)
             VALUES
-              (:document_id, :storage_key, :checksum, :mime_type, :byte_size,
+              (:document_id, :company_id, :storage_key, :checksum, :mime_type, :byte_size,
                :uploaded_at, :encryption_key_ref, 'ACTIVE', :original_filename)
             """
             ),
             {
                 "document_id": document_id,
+                "company_id": context.company_id,
                 "storage_key": storage_key,
                 "checksum": checksum,
                 "mime_type": mime_type,

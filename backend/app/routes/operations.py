@@ -1251,6 +1251,43 @@ def list_sales_orders():
     return jsonify([_row(row) for row in rows])
 
 
+@operations_bp.get("/sales/orders/<uuid:order_id>")
+@require_internal_company(permission=("sales", "read"))
+def get_sales_order(order_id):
+    context = get_security_context()
+    connection = get_db_connection()
+    order = (
+        connection.execute(
+            text("""
+            SELECT sales_order_id, company_id, customer_account_id, status, created_at
+            FROM public.sales_order WHERE sales_order_id=:id AND company_id=:company_id
+        """),
+            {"id": order_id, "company_id": context.company_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if order is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Sales order not found"}), 404
+    lines = connection.execute(
+        text("""
+            SELECT sol.order_line_id, sol.design_id, sol.shade_id, sol.ordered_metres,
+                   sol.ordered_taka_count, sol.ordered_roll_count, sol.rate,
+                   d.design_number, d.design_name
+            FROM public.sales_order_version sov
+            JOIN public.sales_order_line sol USING (order_version_id)
+            LEFT JOIN public.fabric_design d USING (design_id)
+            WHERE sov.sales_order_id=:id AND sov.version_no=(
+                SELECT MAX(latest.version_no) FROM public.sales_order_version latest
+                WHERE latest.sales_order_id=:id
+            )
+            ORDER BY sol.order_line_id
+        """),
+        {"id": order_id},
+    ).mappings()
+    return jsonify({"order": _row(order), "lines": [_row(line) for line in lines]})
+
+
 @operations_bp.post("/sales/orders")
 @require_internal_company(permission=("sales", "write"))
 def create_sales_order():
@@ -1381,21 +1418,68 @@ def create_sales_order():
         {"version_id": version_id, "order_id": order_id},
     )
     for line in lines:
-        if not line.get("design_id"):
+        design = connection.execute(
+            text("SELECT 1 FROM public.fabric_design WHERE design_id=:id AND status='ACTIVE'"),
+            {"id": line.get("design_id")},
+        ).scalar_one_or_none()
+        if not line.get("design_id") or design is None:
             return jsonify(
-                error={"code": "VALIDATION_ERROR", "message": "Every sales line requires design_id"}
+                error={
+                    "code": "VALIDATION_ERROR",
+                    "message": "Every sales line requires an active canonical design_id",
+                }
+            ), 400
+        quantities = []
+        try:
+            for name in ("ordered_metres", "ordered_taka_count", "ordered_roll_count"):
+                raw = line.get(name)
+                quantities.append(Decimal(str(raw)) if raw is not None else Decimal("0"))
+            rate = Decimal(str(line.get("rate", "0")))
+            if (
+                any(not value.is_finite() or value < 0 for value in quantities)
+                or not rate.is_finite()
+                or rate < 0
+            ):
+                raise ValueError
+        except (TypeError, ValueError):
+            return jsonify(
+                error={
+                    "code": "VALIDATION_ERROR",
+                    "message": "Quantities and rate must be finite non-negative numbers",
+                }
+            ), 400
+        if sum(value > 0 for value in quantities) != 1:
+            return jsonify(
+                error={
+                    "code": "VALIDATION_ERROR",
+                    "message": "A sales line requires exactly one positive quantity basis",
+                }
             ), 400
         if (
-            not line.get("ordered_taka_count")
-            and not line.get("ordered_metres")
-            and not line.get("ordered_roll_count")
+            quantities[1] != quantities[1].to_integral_value()
+            or quantities[2] != quantities[2].to_integral_value()
         ):
             return jsonify(
                 error={
                     "code": "VALIDATION_ERROR",
-                    "message": "Every sales line requires a quantity",
+                    "message": "Taka and roll quantities must be whole counts",
                 }
             ), 400
+        if line.get("shade_id"):
+            shade = connection.execute(
+                text(
+                    "SELECT 1 FROM public.fabric_shade "
+                    "WHERE shade_id=:shade_id AND design_id=:design_id"
+                ),
+                {"shade_id": line["shade_id"], "design_id": line["design_id"]},
+            ).scalar_one_or_none()
+            if shade is None:
+                return jsonify(
+                    error={
+                        "code": "INVALID_SHADE",
+                        "message": "Shade does not belong to the selected design",
+                    }
+                ), 400
         connection.execute(
             text(
                 """
@@ -2156,6 +2240,7 @@ def create_internal_enquiry():
     design_id = payload.get("design_id")
     quantity = payload.get("quantity")
     unit = str(payload.get("unit", "METRE")).upper()
+    unit = str(payload.get("unit", "METRE")).upper()
     if not customer_id or not design_id or unit not in {"TAKA", "ROLL", "METRE"}:
         return jsonify(
             error={
@@ -2268,11 +2353,32 @@ def create_customer_enquiry():
     payload = request.get_json(silent=True) or {}
     design_id = payload.get("design_id")
     quantity = payload.get("quantity")
+    unit = str(payload.get("unit", "METRE")).upper()
     if not design_id or quantity is None:
         return jsonify(
             error={
                 "code": "VALIDATION_ERROR",
                 "message": "design_id and quantity are required",
+            }
+        ), 400
+    try:
+        quantity = Decimal(str(quantity))
+        if not quantity.is_finite() or quantity <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "quantity must be a positive finite number",
+            }
+        ), 400
+    if unit not in {"METRE", "TAKA", "ROLL"} or (
+        unit in {"TAKA", "ROLL"} and quantity != quantity.to_integral_value()
+    ):
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "Unit must be METRE, TAKA or ROLL; roll and taka counts must be whole.",
             }
         ), 400
     context = get_security_context()
@@ -2290,7 +2396,27 @@ def create_customer_enquiry():
     ).scalar_one_or_none()
     if design is None:
         return jsonify(error={"code": "NOT_FOUND", "message": "Fabric design not found"}), 404
-    enquiry_id = uuid4()
+    claim = claim_business_event(
+        connection,
+        company_id=context.company_id,
+        event_type="CUSTOMER_ENQUIRY_CREATED",
+        source_type="SALES_ENQUIRY",
+        payload={"design_id": str(design_id), "quantity": str(quantity), "unit": unit},
+    )
+    if claim.missing_key:
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    if claim.conflict:
+        return jsonify(
+            error={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Key was already used for a different operation",
+            }
+        ), 409
+    if claim.replay:
+        return jsonify({"enquiry_id": str(claim.source_id), "status": "OPEN", "duplicate": True})
+    enquiry_id = claim.source_id
     connection.execute(
         text(
             """
@@ -2306,8 +2432,8 @@ def create_customer_enquiry():
             "enquiry_id": enquiry_id,
             "company_id": context.company_id,
             "customer_account_id": context.customer_account_id,
-            "source_reference": __import__("json").dumps(
-                {"design_id": design_id, "quantity": quantity}
+            "source_reference": json.dumps(
+                {"design_id": str(design_id), "quantity": str(quantity), "unit": unit}
             ),
         },
     )

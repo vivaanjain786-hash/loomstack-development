@@ -10,6 +10,7 @@ const navigation = [
   { href: "/sales", label: "Sales" },
   { href: "/billing", label: "Billing" },
   { href: "/accounting", label: "Accounting" },
+  { href: "/dispatch", label: "Dispatch" },
   { href: "/customers", label: "Customers" },
   { href: "/suppliers", label: "Suppliers" },
   { href: "/catalogue", label: "Catalogue" },

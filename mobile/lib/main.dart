@@ -230,6 +230,11 @@ class _DashboardPageState extends State<DashboardPage> {
         'title': 'Sales orders',
       },
       {
+        'label': 'Dispatch',
+        'endpoint': 'dispatches',
+        'title': 'Dispatch tracking',
+      },
+      {
         'label': 'Invoices',
         'endpoint': 'sales/invoices',
         'title': 'Sales invoices',
@@ -305,11 +310,17 @@ class _DashboardPageState extends State<DashboardPage> {
                 onTap: () {
                   Navigator.of(context).push(
                     MaterialPageRoute(
-                      builder: (_) => ApiListPage(
-                        api: widget.api,
-                        title: module['title'] as String,
-                        endpoint: module['endpoint'] as String,
-                      ),
+                      builder: (_) => module['label'] == 'Sales orders'
+                          ? SalesWorkflowPage(api: widget.api)
+                          : module['label'] == 'Receiving'
+                              ? ReceivingWorkflowPage(api: widget.api)
+                              : module['label'] == 'Dispatch'
+                                  ? MobileDispatchPage(api: widget.api)
+                              : ApiListPage(
+                              api: widget.api,
+                              title: module['title'] as String,
+                              endpoint: module['endpoint'] as String,
+                            ),
                     ),
                   );
                 },
@@ -319,6 +330,410 @@ class _DashboardPageState extends State<DashboardPage> {
       ),
     );
   }
+}
+
+class ReceivingWorkflowPage extends StatefulWidget {
+  const ReceivingWorkflowPage({required this.api, super.key});
+  final LoomStackApi api;
+  @override
+  State<ReceivingWorkflowPage> createState() => _ReceivingWorkflowPageState();
+}
+
+class _ReceivingWorkflowPageState extends State<ReceivingWorkflowPage> {
+  List<dynamic> _orders = [];
+  Map<String, dynamic>? _detail;
+  String? _orderId;
+  String? _poLineId;
+  final _acceptedTakas = TextEditingController(text: '0');
+  final _acceptedRolls = TextEditingController(text: '0');
+  final _damagedTakas = TextEditingController(text: '0');
+  final _damagedRolls = TextEditingController(text: '0');
+  final _notes = TextEditingController();
+  String? _receiptId;
+  bool _busy = false;
+  String? _message;
+  String? _error;
+
+  @override
+  void initState() { super.initState(); _load(); }
+
+  @override
+  void dispose() {
+    _acceptedTakas.dispose(); _acceptedRolls.dispose(); _damagedTakas.dispose();
+    _damagedRolls.dispose(); _notes.dispose(); super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final rows = await widget.api.getList('procurement/orders');
+      if (mounted) setState(() => _orders = rows.where((row) => row['status'] == 'APPROVED' || row['status'] == 'PARTIALLY_RECEIVED').toList());
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    }
+  }
+
+  Future<void> _selectOrder(String? value) async {
+    if (value == null) return;
+    setState(() { _orderId = value; _detail = null; _poLineId = null; });
+    try {
+      final result = await widget.api.getMap('procurement/orders/$value');
+      if (mounted) setState(() { _detail = result; final lines = result['lines'] as List? ?? []; if (lines.isNotEmpty) _poLineId = lines.first['po_line_id']?.toString(); });
+    } catch (error) { if (mounted) setState(() => _error = error.toString()); }
+  }
+
+  Future<void> _receive() async {
+    final detail = _detail; final orderId = _orderId; final lineId = _poLineId;
+    if (detail == null || orderId == null || lineId == null) return;
+    final lines = detail['lines'] as List? ?? [];
+    final line = lines.cast<Map>().firstWhere((value) => value['po_line_id'].toString() == lineId);
+    final acceptedTakas = int.tryParse(_acceptedTakas.text) ?? 0;
+    final acceptedRolls = int.tryParse(_acceptedRolls.text) ?? 0;
+    final rejectedTakas = int.tryParse(_damagedTakas.text) ?? 0;
+    final rejectedRolls = int.tryParse(_damagedRolls.text) ?? 0;
+    if ([acceptedTakas, acceptedRolls, rejectedTakas, rejectedRolls].any((value) => value < 0)) {
+      setState(() => _error = 'Counts cannot be negative.'); return;
+    }
+    final body = {
+      'po_id': orderId,
+      'notes': _notes.text.trim(),
+      'lines': [{
+        'po_line_id': lineId,
+        'design_id': line['design_id'],
+        'physical_taka_count': acceptedTakas + rejectedTakas,
+        'physical_roll_count': acceptedRolls + rejectedRolls,
+        'accepted_taka_count': acceptedTakas,
+        'accepted_roll_count': acceptedRolls,
+        'rejected_taka_count': rejectedTakas,
+        'rejected_roll_count': rejectedRolls,
+        'accepted_metres': acceptedTakas * 1.6 + acceptedRolls * 2.5,
+        'discrepancy_reason': _notes.text.trim(),
+      }],
+    };
+    setState(() { _busy = true; _error = null; });
+    try {
+      final result = await widget.api.post('receipts', body, idempotencyKey: const Uuid().v4());
+      setState(() { _receiptId = result['receipt_id']?.toString(); _message = 'Receipt queued for human verification. Accepted goods remain quarantined.'; });
+    } catch (error) {
+      if (error is ApiException) { setState(() => _error = error.message); }
+      else {
+        try {
+          await (await LoomStorage.open()).saveDraft(widget.api.companyId!, 'goods_receiving', body);
+          setState(() => _message = 'Receiving draft is safely queued offline for this company.');
+        } catch (saveError) { setState(() => _error = 'Could not retain receiving draft: $saveError'); }
+      }
+    } finally { if (mounted) setState(() => _busy = false); }
+  }
+
+  Future<void> _verify() async {
+    final receiptId = _receiptId; if (receiptId == null) return;
+    setState(() => _busy = true);
+    try {
+      await widget.api.post('receipts/$receiptId/verify', {'reason': _notes.text.trim().isEmpty ? 'Human goods receiving verification' : _notes.text.trim()}, idempotencyKey: const Uuid().v4());
+      if (mounted) setState(() { _message = 'Receipt verified; accepted units are available in inventory.'; _receiptId = null; });
+    } catch (error) { if (mounted) setState(() => _error = error.toString()); }
+    finally { if (mounted) setState(() => _busy = false); }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Goods receiving')),
+    body: ListView(padding: const EdgeInsets.all(16), children: [
+      DropdownButtonFormField<String>(initialValue: _orderId, decoration: const InputDecoration(labelText: 'Approved purchase order'), items: _orders.map((value) => DropdownMenuItem<String>(value: value['po_id']?.toString(), child: Text('${value['po_number']} · ${value['status']}'))).toList(), onChanged: _busy ? null : _selectOrder),
+      if (_detail != null) ...[
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(initialValue: _poLineId, decoration: const InputDecoration(labelText: 'Purchase order line'), items: ((_detail!['lines'] as List?) ?? []).map((value) => DropdownMenuItem<String>(value: value['po_line_id']?.toString(), child: Text('${value['design_number'] ?? value['design_name'] ?? value['raw_description']}'))).toList(), onChanged: (value) => setState(() => _poLineId = value)),
+        TextField(controller: _acceptedTakas, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Accepted takas')),
+        TextField(controller: _acceptedRolls, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Accepted rolls')),
+        TextField(controller: _damagedTakas, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Damaged/rejected takas')),
+        TextField(controller: _damagedRolls, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Damaged/rejected rolls')),
+        TextField(controller: _notes, decoration: const InputDecoration(labelText: 'Challan and discrepancy notes')),
+        const SizedBox(height: 12),
+        FilledButton(onPressed: _busy ? null : _receive, child: const Text('Save receipt for verification')),
+      ],
+      if (_receiptId != null) FilledButton.tonal(onPressed: _busy ? null : _verify, child: const Text('Verify receipt and post stock')),
+      if (_busy) const LinearProgressIndicator(),
+      if (_error != null) Text(_error!, style: const TextStyle(color: Colors.red)),
+      if (_message != null) Text(_message!),
+    ]),
+  );
+}
+
+class SalesWorkflowPage extends StatefulWidget {
+  const SalesWorkflowPage({required this.api, super.key});
+  final LoomStackApi api;
+  @override
+  State<SalesWorkflowPage> createState() => _SalesWorkflowPageState();
+}
+
+class _SalesWorkflowPageState extends State<SalesWorkflowPage> {
+  final _quantity = TextEditingController();
+  final _rate = TextEditingController(text: '0');
+  List<dynamic> _customers = [];
+  List<dynamic> _designs = [];
+  List<dynamic> _orders = [];
+  String? _customerId;
+  String? _designId;
+  String _unit = 'METRE';
+  bool _busy = false;
+  String? _message;
+  String? _error;
+
+  @override
+  void initState() { super.initState(); _load(); }
+
+  @override
+  void dispose() { _quantity.dispose(); _rate.dispose(); super.dispose(); }
+
+  Future<void> _load() async {
+    try {
+      final values = await Future.wait([
+        widget.api.getList('customers'),
+        widget.api.getList('catalogue/designs'),
+        widget.api.getList('sales/orders'),
+      ]);
+      if (!mounted) return;
+      setState(() { _customers = values[0]; _designs = values[1]; _orders = values[2]; });
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    }
+  }
+
+  Future<void> _save(String kind) async {
+    final customer = _customerId;
+    final design = _designId;
+    final quantity = double.tryParse(_quantity.text);
+    final rate = double.tryParse(_rate.text) ?? 0;
+    if (customer == null || design == null || quantity == null || quantity <= 0) {
+      setState(() => _error = 'Choose a customer and fabric, then enter a positive quantity.');
+      return;
+    }
+    if ((_unit == 'TAKA' || _unit == 'ROLL') && quantity != quantity.roundToDouble()) {
+      setState(() => _error = 'Taka and roll quantities must be whole numbers.');
+      return;
+    }
+    setState(() { _busy = true; _error = null; _message = null; });
+    final payload = kind == 'sales_order'
+        ? {
+            'customer_account_id': customer,
+            'lines': [
+              {
+                'design_id': design,
+                'ordered_metres': _unit == 'METRE' ? quantity : null,
+                'ordered_taka_count': _unit == 'TAKA' ? quantity.toInt() : null,
+                'ordered_roll_count': _unit == 'ROLL' ? quantity.toInt() : null,
+                'rate': rate,
+                'rate_unit': 'PER_METRE',
+              }
+            ],
+          }
+        : {
+            'customer_account_id': customer,
+            'design_id': design,
+            'quantity': quantity,
+            'unit': _unit,
+          };
+    try {
+      await widget.api.post(
+        kind == 'sales_order' ? 'sales/orders' : 'internal/sales/enquiries',
+        payload,
+        idempotencyKey: const Uuid().v4(),
+      );
+      setState(() => _message = kind == 'sales_order' ? 'Draft sales order saved.' : 'Customer enquiry saved.');
+      await _load();
+    } catch (error) {
+      if (error is ApiException) {
+        setState(() => _error = error.message);
+      } else {
+        try {
+          await (await LoomStorage.open()).saveDraft(widget.api.companyId!, kind == 'sales_order' ? 'sales_order' : 'enquiry', payload);
+          setState(() => _message = 'Saved offline. This business draft is queued for company ${widget.api.companyId} sync.');
+        } catch (saveError) {
+          setState(() => _error = 'Network and offline save failed: $saveError');
+        }
+      }
+    } finally { if (mounted) setState(() => _busy = false); }
+  }
+
+  Future<void> _sync() async {
+    setState(() => _busy = true);
+    try {
+      await (await LoomStorage.open()).sync(widget.api);
+      await _load();
+      if (mounted) setState(() => _message = 'Queued work synchronisation finished.');
+    } catch (error) { if (mounted) setState(() => _error = error.toString()); }
+    finally { if (mounted) setState(() => _busy = false); }
+  }
+
+  Future<void> _approve(String id) async {
+    setState(() => _busy = true);
+    try {
+      final result = await widget.api.post(
+        'sales/orders/$id/approve',
+        {},
+        idempotencyKey: const Uuid().v4(),
+      );
+      if (mounted) {
+        setState(() => _message =
+          '${result['status']} · ${result['backordered_takas'] ?? 0} takas and ${result['backordered_rolls'] ?? 0} rolls backordered.');
+      }
+      await _load();
+    } catch (error) { if (mounted) setState(() => _error = error.toString()); }
+    finally { if (mounted) setState(() => _busy = false); }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Customer enquiries and sales orders'), actions: [
+          IconButton(onPressed: _busy ? null : _sync, icon: const Icon(Icons.sync)),
+        ]),
+        body: ListView(padding: const EdgeInsets.all(16), children: [
+          DropdownButtonFormField<String>(
+            initialValue: _customerId,
+            decoration: const InputDecoration(labelText: 'Customer'),
+            items: _customers.map((value) { final row = Map<String, dynamic>.from(value as Map); return DropdownMenuItem<String>(value: row['customer_account_id']?.toString(), child: Text(row['display_name']?.toString() ?? 'Customer')); }).toList(),
+            onChanged: (value) => setState(() => _customerId = value),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            initialValue: _designId,
+            decoration: const InputDecoration(labelText: 'Canonical fabric'),
+            items: _designs.map((value) { final row = Map<String, dynamic>.from(value as Map); return DropdownMenuItem<String>(value: row['design_id']?.toString(), child: Text('${row['design_number'] ?? row['design_name'] ?? 'Fabric'}')); }).toList(),
+            onChanged: (value) => setState(() => _designId = value),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            initialValue: _unit,
+            decoration: const InputDecoration(labelText: 'Quantity basis'),
+            items: const [DropdownMenuItem(value: 'METRE', child: Text('Metres')), DropdownMenuItem(value: 'TAKA', child: Text('Takas')), DropdownMenuItem(value: 'ROLL', child: Text('Rolls'))],
+            onChanged: (value) => setState(() => _unit = value ?? 'METRE'),
+          ),
+          const SizedBox(height: 12),
+          TextField(controller: _quantity, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Quantity')),
+          const SizedBox(height: 12),
+          TextField(controller: _rate, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Rate per metre')),
+          const SizedBox(height: 16),
+          FilledButton(onPressed: _busy ? null : () => _save('enquiry'), child: const Text('Save enquiry')),
+          const SizedBox(height: 8),
+          FilledButton.tonal(onPressed: _busy ? null : () => _save('sales_order'), child: const Text('Save draft sales order')),
+          const SizedBox(height: 16),
+          if (_busy) const LinearProgressIndicator(),
+          if (_error != null) Text(_error!, style: const TextStyle(color: Colors.red)),
+          if (_message != null) Text(_message!),
+          const Divider(height: 32),
+          Text('Orders', style: Theme.of(context).textTheme.titleLarge),
+          for (final value in _orders) ListTile(
+            title: Text('${value['status']} · ${value['customer_account_id']}'),
+            subtitle: Text(value['sales_order_id'].toString()),
+            trailing: value['status'] == 'DRAFT'
+                ? IconButton(
+                    tooltip: 'Approve and reserve available stock',
+                    onPressed: _busy ? null : () => _approve(value['sales_order_id'].toString()),
+                    icon: const Icon(Icons.check_circle_outline),
+                  )
+                : null,
+          ),
+        ]),
+      );
+}
+
+class MobileDispatchPage extends StatefulWidget {
+  const MobileDispatchPage({required this.api, super.key});
+  final LoomStackApi api;
+  @override
+  State<MobileDispatchPage> createState() => _MobileDispatchPageState();
+}
+
+class _MobileDispatchPageState extends State<MobileDispatchPage> {
+  List<dynamic> _dispatches = [];
+  List<dynamic> _transporters = [];
+  String? _error;
+  bool _busy = false;
+
+  @override
+  void initState() { super.initState(); _load(); }
+
+  Future<void> _load() async {
+    try {
+      final values = await Future.wait([
+        widget.api.getList('dispatches'),
+        widget.api.getList('transporters'),
+      ]);
+      if (mounted) setState(() { _dispatches = values[0]; _transporters = values[1]; });
+    } catch (error) { if (mounted) setState(() => _error = error.toString()); }
+  }
+
+  Future<void> _finalize(String id) async {
+    setState(() => _busy = true);
+    try {
+      await widget.api.post('dispatches/$id/finalize', {}, idempotencyKey: const Uuid().v4());
+      await _load();
+    } catch (error) { if (mounted) setState(() => _error = error.toString()); }
+    finally { if (mounted) setState(() => _busy = false); }
+  }
+
+  Future<void> _recordTracking(String dispatchId) async {
+    if (_transporters.isEmpty) return;
+    String? transporterId = _transporters.first['transporter_id']?.toString();
+    final lr = TextEditingController();
+    final form = GlobalKey<FormState>();
+    final save = await showDialog<bool>(context: context, builder: (dialogContext) => AlertDialog(
+      title: const Text('Record transport LR'),
+      content: Form(key: form, child: Column(mainAxisSize: MainAxisSize.min, children: [
+        DropdownButtonFormField<String>(initialValue: transporterId, decoration: const InputDecoration(labelText: 'Transporter'), items: _transporters.map((value) => DropdownMenuItem<String>(value: value['transporter_id']?.toString(), child: Text(value['name'].toString()))).toList(), onChanged: (value) => transporterId = value),
+        TextFormField(controller: lr, decoration: const InputDecoration(labelText: 'LR number'), validator: (value) => (value ?? '').trim().isEmpty ? 'LR number is required' : null),
+      ])),
+      actions: [TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')), FilledButton(onPressed: () { if (form.currentState?.validate() ?? false) Navigator.pop(dialogContext, true); }, child: const Text('Save'))],
+    ));
+    if (save != true || transporterId == null) { lr.dispose(); return; }
+    setState(() => _busy = true);
+    try {
+      await widget.api.post('dispatches/$dispatchId/tracking', {'transporter_id': transporterId, 'lr_number': lr.text.trim()}, idempotencyKey: const Uuid().v4());
+      await _load();
+    } catch (error) { if (mounted) setState(() => _error = error.toString()); }
+    finally { lr.dispose(); if (mounted) setState(() => _busy = false); }
+  }
+
+  Future<void> _acknowledge(String dispatchId) async {
+    final proofId = TextEditingController();
+    final save = await showDialog<bool>(context: context, builder: (dialogContext) => AlertDialog(
+      title: const Text('Confirm delivery'),
+      content: TextField(controller: proofId, decoration: const InputDecoration(labelText: 'Cloud proof document ID')),
+      actions: [TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')), FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Confirm'))],
+    ));
+    if (save != true) { proofId.dispose(); return; }
+    setState(() => _busy = true);
+    try {
+      await widget.api.post('dispatches/$dispatchId/delivery-status', {'status': 'DELIVERED', 'proof_document_id': proofId.text.trim()}, idempotencyKey: const Uuid().v4());
+      await _load();
+    } catch (error) { if (mounted) setState(() => _error = error.toString()); }
+    finally { proofId.dispose(); if (mounted) setState(() => _busy = false); }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Dispatch and delivery tracking'), actions: [IconButton(onPressed: _busy ? null : _load, icon: const Icon(Icons.refresh))]),
+    body: ListView(padding: const EdgeInsets.all(12), children: [
+      if (_error != null) Text(_error!, style: const TextStyle(color: Colors.red)),
+      for (final item in _dispatches) ...[
+        Card(child: ListTile(
+          title: Text('${item['status']} · ${item['delivery_status']}'),
+          subtitle: Text('${item['challan_number'] ?? 'No challan'} · LR ${item['lr_number'] ?? 'not recorded'} · ${item['dispatch_id']}'),
+          trailing: item['status'] == 'DRAFT'
+              ? IconButton(onPressed: _busy ? null : () => _finalize(item['dispatch_id'].toString()), icon: const Icon(Icons.local_shipping_outlined))
+              : item['delivery_status'] == 'DELIVERED' ? const Icon(Icons.check_circle, color: Colors.green) : null,
+        )),
+        if (item['status'] == 'FINAL' && item['delivery_status'] != 'DELIVERED') Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Wrap(spacing: 8, children: [
+            OutlinedButton(onPressed: _busy ? null : () => _recordTracking(item['dispatch_id'].toString()), child: const Text('Record LR')),
+            OutlinedButton(onPressed: _busy ? null : () => _acknowledge(item['dispatch_id'].toString()), child: const Text('Delivery acknowledgement')),
+          ]),
+        ),
+      ],
+      if (_busy) const LinearProgressIndicator(),
+      if (_dispatches.isEmpty && _error == null) const Text('No dispatches yet. Create a partial dispatch from the web sales workspace.'),
+    ]),
+  );
 }
 
 class StorageManagementPage extends StatefulWidget {
@@ -653,9 +1068,35 @@ class _ApiListPageState extends State<ApiListPage> {
         );
       }
     } catch (error) {
-      if (mounted) {
+      if (error is ApiException) {
+        if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$error')));
+            .showSnackBar(SnackBar(content: Text(error.message)));
+        }
+      } else {
+        try {
+          await (await LoomStorage.open()).saveDraft(
+            widget.api.companyId!,
+            'inventory_adjustment',
+            {
+              'design_id': designId,
+              'unit_type': unitType,
+              'direction': direction,
+              'quantity_units': int.parse(quantity),
+              'reason': reason.trim(),
+            },
+          );
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Inventory adjustment retained offline and queued for sync.')),
+            );
+          }
+        } catch (saveError) {
+          if (mounted) {
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text('Could not retain draft: $saveError')));
+          }
+        }
       }
     }
   }

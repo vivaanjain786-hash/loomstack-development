@@ -124,9 +124,10 @@ class LoomStorage {
   }
 
   String _endpointFor(String kind) => switch (kind) {
-        'enquiry' => 'sales/enquiries',
+        'enquiry' => 'internal/sales/enquiries',
         'sales_order' => 'sales/orders',
         'goods_receiving' => 'receipts',
+        'inventory_adjustment' => 'inventory/adjustments',
         'document_scan' => 'documents',
         _ => throw ArgumentError.value(
             kind,

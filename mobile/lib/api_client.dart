@@ -70,6 +70,18 @@ class LoomStackApi {
     }
   }
 
+  Future<Map<String, dynamic>> getMap(String path) async {
+    final response = await http.get(
+      Uri.parse("$baseUrl/api/v1/$path"),
+      headers: _headers,
+    );
+    final data = _decode(response);
+    if (response.statusCode >= 400) {
+      throw ApiException(_message(data), response.statusCode);
+    }
+    return data;
+  }
+
   Future<Map<String, dynamic>> post(
     String path,
     Map<String, dynamic> body, {

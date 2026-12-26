@@ -54,6 +54,7 @@ export function ProcurementWorkflow() {
     try {
       const created = await apiFetch<Row>("procurement/orders", {
         method: "POST",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
         body: JSON.stringify({
           mill_id: millId,
           supplier_id: String(form.get("supplier_id")),
@@ -94,6 +95,7 @@ export function ProcurementWorkflow() {
     try {
       const result = await apiFetch<Row>("receipts", {
         method: "POST",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
         body: JSON.stringify({
           po_id: selectedOrder,
           notes: String(form.get("notes")),

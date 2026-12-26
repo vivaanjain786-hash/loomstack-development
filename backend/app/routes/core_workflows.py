@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 from app.domain.accounting_repository import post_customer_payment
 from app.domain.business_rules import financial_year, round_up
+from app.domain.dispatch import delivery_status_error, dispatch_quantity_error
 from app.security.idempotency import claim_business_event
 from app.security.tenant_context import (
     get_db_connection,
@@ -25,6 +26,49 @@ def _row(row):
         elif isinstance(value, Decimal):
             result[key] = str(value)
     return result
+
+
+@core_bp.get("/dispatches")
+@require_internal_company(permission=("dispatch", "read"))
+def list_dispatches():
+    context = get_security_context()
+    rows = (
+        get_db_connection()
+        .execute(
+            text("""
+            SELECT d.dispatch_id, d.company_id, d.sales_order_id, d.invoice_id,
+                   d.status, d.dispatched_at, d.delivery_status, d.delivered_at,
+                   d.transporter_id, challan.challan_number, lr.lr_number,
+                   lr.lr_date, lr.handed_to_customer_at
+            FROM public.sales_dispatch d
+            LEFT JOIN public.customer_delivery_challan challan
+              ON challan.dispatch_id=d.dispatch_id AND challan.company_id=d.company_id
+            LEFT JOIN public.lr_record lr
+              ON lr.dispatch_id=d.dispatch_id AND lr.company_id=d.company_id
+            WHERE d.company_id=:company_id
+            ORDER BY d.dispatched_at DESC NULLS LAST, d.dispatch_id DESC
+        """),
+            {"company_id": context.company_id},
+        )
+        .mappings()
+    )
+    return jsonify([_row(row) for row in rows])
+
+
+@core_bp.get("/transporters")
+@require_internal_company(permission=("dispatch", "read"))
+def list_transporters():
+    rows = (
+        get_db_connection()
+        .execute(
+            text(
+                "SELECT transporter_id, name FROM public.transporter "
+                "WHERE status='ACTIVE' ORDER BY name"
+            )
+        )
+        .mappings()
+    )
+    return jsonify([_row(row) for row in rows])
 
 
 @core_bp.post("/receipts/<uuid:receipt_id>/verify")
@@ -414,13 +458,56 @@ def create_dispatch():
     sales_order_id = payload.get("sales_order_id")
     invoice_id = payload.get("invoice_id")
     lines = payload.get("lines")
-    if not sales_order_id or not isinstance(lines, list) or not lines:
+    if not sales_order_id or not invoice_id or not isinstance(lines, list) or not lines:
         return jsonify(
-            error={"code": "VALIDATION_ERROR", "message": "sales_order_id and lines are required"}
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "sales_order_id, invoice_id and lines are required",
+            }
         ), 400
 
     connection = get_db_connection()
     context = get_security_context()
+    claim = claim_business_event(
+        connection,
+        company_id=context.company_id,
+        event_type="SALES_DISPATCH_CREATED",
+        source_type="SALES_DISPATCH",
+        payload=payload,
+    )
+    if claim.missing_key:
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    if claim.conflict:
+        return jsonify(
+            error={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Key was already used for a different operation",
+            }
+        ), 409
+    if claim.replay:
+        replay = (
+            connection.execute(
+                text(
+                    "SELECT dispatch_id, status FROM public.sales_dispatch "
+                    "WHERE dispatch_id=:id AND company_id=:company_id"
+                ),
+                {"id": claim.source_id, "company_id": context.company_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if replay is None:
+            return jsonify(
+                error={
+                    "code": "IDEMPOTENCY_RECORD_MISSING",
+                    "message": "Dispatch replay target is missing",
+                }
+            ), 409
+        return jsonify(
+            {"dispatch_id": str(claim.source_id), "status": replay["status"], "duplicate": True}
+        )
     order = connection.execute(
         text(
             """
@@ -437,10 +524,9 @@ def create_dispatch():
         return jsonify(
             error={"code": "NOT_FOUND", "message": "Approved sales order not found"}
         ), 404
-    if invoice_id:
-        invoice = connection.execute(
-            text(
-                """
+    invoice = connection.execute(
+        text(
+            """
                 SELECT invoice_id
                 FROM public.sales_invoice
                 WHERE invoice_id = :invoice_id
@@ -448,19 +534,19 @@ def create_dispatch():
                   AND company_id = :company_id
                   AND status = 'ISSUED'
                 """
-            ),
-            {
-                "invoice_id": invoice_id,
-                "order_id": sales_order_id,
-                "company_id": context.company_id,
-            },
-        ).scalar_one_or_none()
-        if invoice is None:
-            return jsonify(
-                error={"code": "NOT_FOUND", "message": "Invoice not found for sales order"}
-            ), 404
+        ),
+        {
+            "invoice_id": invoice_id,
+            "order_id": sales_order_id,
+            "company_id": context.company_id,
+        },
+    ).scalar_one_or_none()
+    if invoice is None:
+        return jsonify(
+            error={"code": "NOT_FOUND", "message": "Invoice not found for sales order"}
+        ), 404
 
-    dispatch_id = uuid4()
+    dispatch_id = claim.source_id
     connection.execute(
         text(
             """
@@ -483,21 +569,76 @@ def create_dispatch():
             "destination": __import__("json").dumps(payload.get("destination", {})),
         },
     )
+    used_unit_ids = set()
     for line in lines:
-        dispatched_taka = int(line.get("dispatched_taka_count", 0))
-        dispatched_roll = int(line.get("dispatched_roll_count", 0))
-        needed = dispatched_taka + dispatched_roll
-        if needed <= 0:
+        try:
+            dispatched_taka = int(line.get("dispatched_taka_count", 0))
+            dispatched_roll = int(line.get("dispatched_roll_count", 0))
+            dispatched_metres = Decimal(str(line.get("dispatched_metres", "0")))
+            if (
+                dispatched_taka < 0
+                or dispatched_roll < 0
+                or not dispatched_metres.is_finite()
+                or dispatched_metres < 0
+            ):
+                raise ValueError
+        except (ValueError, TypeError):
             return jsonify(
                 error={
                     "code": "VALIDATION_ERROR",
-                    "message": "Dispatch line requires taka or roll quantity",
+                    "message": "Dispatch quantities must be non-negative numbers",
                 }
             ), 400
-        units = connection.execute(
-            text(
-                """
-                SELECT u.unit_id
+        quantity_error = dispatch_quantity_error(
+            dispatched_taka, dispatched_roll, dispatched_metres
+        )
+        if quantity_error:
+            return jsonify(error={"code": "VALIDATION_ERROR", "message": quantity_error}), 400
+        order_line = (
+            connection.execute(
+                text("""
+                SELECT sol.design_id, sol.shade_id
+                FROM public.sales_order_version sov
+                JOIN public.sales_order_line sol USING (order_version_id)
+                WHERE sov.sales_order_id=:order_id AND sol.order_line_id=:line_id
+            """),
+                {"order_id": sales_order_id, "line_id": line.get("order_line_id")},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        invoice_line = (
+            connection.execute(
+                text("""
+                SELECT il.invoice_line_id, il.design_id
+                FROM public.sales_invoice_line il
+                JOIN public.sales_invoice invoice USING (invoice_id)
+                WHERE invoice.invoice_id=:invoice_id AND invoice.sales_order_id=:order_id
+                  AND invoice.company_id=:company_id AND il.order_line_id=:line_id
+            """),
+                {
+                    "invoice_id": invoice_id,
+                    "order_id": sales_order_id,
+                    "company_id": context.company_id,
+                    "line_id": line.get("order_line_id"),
+                },
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if (
+            order_line is None
+            or invoice_line is None
+            or order_line["design_id"] != invoice_line["design_id"]
+        ):
+            return jsonify(
+                error={
+                    "code": "INVALID_DISPATCH_LINE",
+                    "message": "Each dispatch line must match the selected order and invoice",
+                }
+            ), 400
+        select_units = """
+                SELECT u.unit_id, u.unit_type, u.measured_metres
                 FROM public.inventory_unit u
                 JOIN public.reservation_unit ru ON ru.unit_id = u.unit_id
                 JOIN public.inventory_reservation r ON r.reservation_id = ru.reservation_id
@@ -507,26 +648,66 @@ def create_dispatch():
                   AND u.design_id = :design_id
                   AND u.unit_status = 'RESERVED'
                   AND (:shade_id IS NULL OR u.shade_id = :shade_id)
+                  AND (:unit_type IS NULL OR u.unit_type=:unit_type)
                 ORDER BY u.created_at
-                LIMIT :needed
                 """
-            ),
-            {
-                "company_id": context.company_id,
-                "order_id": sales_order_id,
-                "design_id": line["design_id"],
-                "shade_id": line.get("shade_id"),
-                "needed": needed,
-            },
-        ).scalars()
-        unit_ids = list(units)
-        if len(unit_ids) != needed:
+        selected_units = []
+        for unit_type, needed_count in (("TAKA", dispatched_taka), ("ROLL", dispatched_roll)):
+            if needed_count == 0:
+                continue
+            candidates = connection.execute(
+                text(select_units + " LIMIT :candidate_limit FOR UPDATE OF u SKIP LOCKED"),
+                {
+                    "company_id": context.company_id,
+                    "order_id": sales_order_id,
+                    "design_id": order_line["design_id"],
+                    "shade_id": order_line["shade_id"],
+                    "unit_type": unit_type,
+                    "candidate_limit": needed_count + len(used_unit_ids),
+                },
+            ).mappings()
+            chosen = 0
+            for candidate in candidates:
+                if candidate["unit_id"] in used_unit_ids:
+                    continue
+                selected_units.append(candidate)
+                chosen += 1
+                if chosen == needed_count:
+                    break
+        if dispatched_taka == 0 and dispatched_roll == 0 and dispatched_metres > 0:
+            candidates = connection.execute(
+                text(select_units + " FOR UPDATE OF u SKIP LOCKED"),
+                {
+                    "company_id": context.company_id,
+                    "order_id": sales_order_id,
+                    "design_id": order_line["design_id"],
+                    "shade_id": order_line["shade_id"],
+                    "unit_type": None,
+                },
+            ).mappings()
+            total_metres = Decimal("0")
+            for candidate in candidates:
+                if candidate["unit_id"] in used_unit_ids:
+                    continue
+                selected_units.append(candidate)
+                total_metres += Decimal(str(candidate["measured_metres"] or 0))
+                if total_metres >= dispatched_metres:
+                    break
+            if total_metres < dispatched_metres:
+                selected_units = []
+        expected_typed = dispatched_taka + dispatched_roll
+        typed_count = sum(1 for unit in selected_units if unit["unit_type"] in {"TAKA", "ROLL"})
+        selected_metres = sum(
+            (Decimal(str(unit["measured_metres"] or 0)) for unit in selected_units), Decimal("0")
+        )
+        if typed_count < expected_typed or not selected_units:
             return jsonify(
                 error={
                     "code": "INSUFFICIENT_RESERVATION",
                     "message": "No exact reserved stock for dispatch line",
                 }
             ), 409
+        used_unit_ids.update(unit["unit_id"] for unit in selected_units)
         connection.execute(
             text(
                 """
@@ -545,9 +726,9 @@ def create_dispatch():
                 "dispatch_id": dispatch_id,
                 "invoice_line_id": line["invoice_line_id"],
                 "order_line_id": line["order_line_id"],
-                "design_id": line["design_id"],
-                "shade_id": line.get("shade_id"),
-                "dispatched_metres": line.get("dispatched_metres"),
+                "design_id": order_line["design_id"],
+                "shade_id": order_line["shade_id"],
+                "dispatched_metres": selected_metres,
                 "dispatched_taka": dispatched_taka,
                 "dispatched_roll": dispatched_roll,
             },
@@ -591,6 +772,7 @@ def finalize_dispatch(dispatch_id):
             FROM public.sales_dispatch
             WHERE dispatch_id = :dispatch_id
               AND company_id = :company_id
+            FOR UPDATE
             """
             ),
             {"dispatch_id": dispatch_id, "company_id": context.company_id},
@@ -600,6 +782,40 @@ def finalize_dispatch(dispatch_id):
     )
     if dispatch is None:
         return jsonify(error={"code": "NOT_FOUND", "message": "Dispatch not found"}), 404
+    claim = claim_business_event(
+        connection,
+        company_id=context.company_id,
+        event_type="SALES_DISPATCH_FINALIZED",
+        source_type="SALES_DISPATCH",
+        payload={"dispatch_id": str(dispatch_id), "reason": payload.get("reason", "")},
+    )
+    if claim.missing_key:
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    if claim.conflict:
+        return jsonify(
+            error={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Key was already used for a different operation",
+            }
+        ), 409
+    if claim.replay:
+        challan = connection.execute(
+            text(
+                "SELECT challan_number FROM public.customer_delivery_challan "
+                "WHERE dispatch_id=:id AND company_id=:company_id"
+            ),
+            {"id": dispatch_id, "company_id": context.company_id},
+        ).scalar_one_or_none()
+        return jsonify(
+            {
+                "dispatch_id": str(dispatch_id),
+                "status": dispatch["status"],
+                "challan_number": challan,
+                "duplicate": True,
+            }
+        )
     if dispatch["status"] == "FINAL":
         return jsonify(error={"code": "ALREADY_FINAL", "message": "Dispatch is already final"}), 409
     if dispatch["status"] != "DRAFT":
@@ -668,11 +884,16 @@ def finalize_dispatch(dispatch_id):
     ).mappings()
     stock_out_units = 0
     for line in dispatch_lines:
-        needed = int(line["dispatched_taka_count"]) + int(line["dispatched_roll_count"])
-        units = connection.execute(
-            text(
-                """
-                SELECT u.unit_id, u.unit_type
+        selected_units = []
+        for unit_type, needed_count in (
+            ("TAKA", int(line["dispatched_taka_count"])),
+            ("ROLL", int(line["dispatched_roll_count"])),
+        ):
+            if needed_count == 0:
+                continue
+            units = connection.execute(
+                text("""
+                SELECT u.unit_id, u.unit_type, u.measured_metres
                 FROM public.inventory_unit u
                 JOIN public.reservation_unit ru ON ru.unit_id = u.unit_id
                 JOIN public.inventory_reservation r ON r.reservation_id = ru.reservation_id
@@ -681,28 +902,58 @@ def finalize_dispatch(dispatch_id):
                   AND r.status = 'ACTIVE'
                   AND u.design_id = :design_id
                   AND u.unit_status = 'RESERVED'
+                  AND u.unit_type=:unit_type
                   AND (:shade_id IS NULL OR u.shade_id = :shade_id)
                 ORDER BY u.created_at
-                LIMIT :needed
-                """
-            ),
-            {
-                "company_id": context.company_id,
-                "order_id": dispatch["sales_order_id"],
-                "design_id": line["design_id"],
-                "shade_id": line["shade_id"],
-                "needed": needed,
-            },
-        ).mappings()
-        unit_rows = list(units)
-        if len(unit_rows) != needed:
+                LIMIT :needed FOR UPDATE OF u SKIP LOCKED
+                """),
+                {
+                    "company_id": context.company_id,
+                    "order_id": dispatch["sales_order_id"],
+                    "design_id": line["design_id"],
+                    "shade_id": line["shade_id"],
+                    "unit_type": unit_type,
+                    "needed": needed_count,
+                },
+            ).mappings()
+            selected_units.extend(list(units))
+        if not selected_units and Decimal(str(line["dispatched_metres"] or 0)) > 0:
+            units = connection.execute(
+                text("""
+                    SELECT u.unit_id, u.unit_type, u.measured_metres
+                    FROM public.inventory_unit u
+                    JOIN public.reservation_unit ru ON ru.unit_id=u.unit_id
+                    JOIN public.inventory_reservation r ON r.reservation_id=ru.reservation_id
+                    WHERE r.company_id=:company_id AND r.sales_order_id=:order_id
+                      AND r.status='ACTIVE' AND u.design_id=:design_id
+                      AND u.unit_status='RESERVED'
+                      AND (:shade_id IS NULL OR u.shade_id=:shade_id)
+                    ORDER BY u.created_at FOR UPDATE OF u SKIP LOCKED
+                """),
+                {
+                    "company_id": context.company_id,
+                    "order_id": dispatch["sales_order_id"],
+                    "design_id": line["design_id"],
+                    "shade_id": line["shade_id"],
+                },
+            ).mappings()
+            actual_metres = Decimal("0")
+            for unit in units:
+                selected_units.append(unit)
+                actual_metres += Decimal(str(unit["measured_metres"] or 0))
+                if actual_metres >= Decimal(str(line["dispatched_metres"])):
+                    break
+            if actual_metres < Decimal(str(line["dispatched_metres"])):
+                selected_units = []
+        expected_typed = int(line["dispatched_taka_count"]) + int(line["dispatched_roll_count"])
+        if len(selected_units) < expected_typed or not selected_units:
             return jsonify(
                 error={
                     "code": "INSUFFICIENT_RESERVATION",
                     "message": "Final dispatch stock is no longer reserved",
                 }
             ), 409
-        for unit in unit_rows:
+        for unit in selected_units:
             connection.execute(
                 text(
                     """
@@ -735,7 +986,7 @@ def finalize_dispatch(dispatch_id):
                     "company_id": context.company_id,
                     "unit_id": unit["unit_id"],
                     "design_id": line["design_id"],
-                    "quantity_metres": line["dispatched_metres"],
+                    "quantity_metres": unit["measured_metres"],
                     "taka_delta": taka_delta,
                     "roll_delta": roll_delta,
                     "source_id": dispatch_id,
@@ -771,6 +1022,282 @@ def finalize_dispatch(dispatch_id):
             "challan_number": challan_number,
             "stock_out_units": stock_out_units,
         }
+    )
+
+
+@core_bp.post("/dispatches/<uuid:dispatch_id>/tracking")
+@require_internal_company(permission=("dispatch", "write"))
+def record_dispatch_tracking(dispatch_id):
+    payload = request.get_json(silent=True) or {}
+    transporter_id = payload.get("transporter_id")
+    lr_number = str(payload.get("lr_number", "")).strip()
+    if not transporter_id or not lr_number:
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "transporter_id and lr_number are required",
+            }
+        ), 400
+    context = get_security_context()
+    connection = get_db_connection()
+    dispatch = (
+        connection.execute(
+            text(
+                "SELECT dispatch_id, status FROM public.sales_dispatch "
+                "WHERE dispatch_id=:id AND company_id=:company_id"
+            ),
+            {"id": dispatch_id, "company_id": context.company_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if dispatch is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Dispatch not found"}), 404
+    if dispatch["status"] != "FINAL":
+        return jsonify(
+            error={
+                "code": "INVALID_STATUS",
+                "message": "Finalise dispatch before recording transport tracking",
+            }
+        ), 409
+    transporter = connection.execute(
+        text(
+            "SELECT transporter_id FROM public.transporter "
+            "WHERE transporter_id=:id AND status='ACTIVE'"
+        ),
+        {"id": transporter_id},
+    ).scalar_one_or_none()
+    if transporter is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Active transporter not found"}), 404
+    claim = claim_business_event(
+        connection,
+        company_id=context.company_id,
+        event_type="DISPATCH_TRACKING_RECORDED",
+        source_type="LR_RECORD",
+        payload=payload,
+    )
+    if claim.missing_key:
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    if claim.conflict:
+        return jsonify(
+            error={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Key was already used for a different operation",
+            }
+        ), 409
+    if claim.replay:
+        return jsonify({"lr_id": str(claim.source_id), "lr_number": lr_number, "duplicate": True})
+    connection.execute(
+        text("""
+            INSERT INTO public.lr_record
+              (lr_id, company_id, dispatch_id, transporter_id, lr_number, lr_date)
+            VALUES (:id, :company_id, :dispatch_id, :transporter_id, :lr_number, :lr_date)
+        """),
+        {
+            "id": claim.source_id,
+            "company_id": context.company_id,
+            "dispatch_id": dispatch_id,
+            "transporter_id": transporter_id,
+            "lr_number": lr_number,
+            "lr_date": payload.get("lr_date"),
+        },
+    )
+    connection.execute(
+        text(
+            "UPDATE public.sales_dispatch SET delivery_status='IN_TRANSIT' "
+            "WHERE dispatch_id=:id AND company_id=:company_id"
+        ),
+        {"id": dispatch_id, "company_id": context.company_id},
+    )
+    return jsonify(
+        {"lr_id": str(claim.source_id), "lr_number": lr_number, "delivery_status": "IN_TRANSIT"}
+    ), 201
+
+
+@core_bp.post("/dispatches/<uuid:dispatch_id>/delivery-status")
+@require_internal_company(permission=("dispatch", "write"))
+def set_dispatch_delivery_status(dispatch_id):
+    payload = request.get_json(silent=True) or {}
+    status = str(payload.get("status", "")).upper()
+    if status not in {"IN_TRANSIT", "DELIVERED", "EXCEPTION"}:
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "status must be IN_TRANSIT, DELIVERED or EXCEPTION",
+            }
+        ), 400
+    context = get_security_context()
+    connection = get_db_connection()
+    dispatch = connection.execute(
+        text(
+            "SELECT status FROM public.sales_dispatch "
+            "WHERE dispatch_id=:id AND company_id=:company_id"
+        ),
+        {"id": dispatch_id, "company_id": context.company_id},
+    ).scalar_one_or_none()
+    if dispatch is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Dispatch not found"}), 404
+    status_error = delivery_status_error(dispatch, status)
+    if status_error:
+        return jsonify(error={"code": "INVALID_STATUS", "message": status_error}), 409
+    document_id = payload.get("proof_document_id")
+    if status == "DELIVERED" and not document_id:
+        return jsonify(
+            error={
+                "code": "PROOF_REQUIRED",
+                "message": "Attach proof of delivery before marking delivered",
+            }
+        ), 409
+    claim = claim_business_event(
+        connection,
+        company_id=context.company_id,
+        event_type="DISPATCH_DELIVERY_STATUS_CHANGED",
+        source_type="SALES_DISPATCH",
+        payload=payload,
+    )
+    if claim.missing_key:
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    if claim.conflict:
+        return jsonify(
+            error={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Key was already used for a different operation",
+            }
+        ), 409
+    if claim.replay:
+        return jsonify(
+            {"dispatch_id": str(dispatch_id), "delivery_status": status, "duplicate": True}
+        )
+    if document_id:
+        document = connection.execute(
+            text("SELECT storage_key FROM public.document_asset WHERE document_id=:id"),
+            {"id": document_id},
+        ).scalar_one_or_none()
+        if not document or not document.startswith(f"companies/{context.company_id}/documents/"):
+            return jsonify(
+                error={
+                    "code": "DOCUMENT_COMPANY_MISMATCH",
+                    "message": "Proof document is not owned by the active company",
+                }
+            ), 403
+        connection.execute(
+            text("""
+                INSERT INTO public.dispatch_document
+                  (dispatch_document_id, company_id, dispatch_id, document_id, document_kind)
+                VALUES (:id, :company_id, :dispatch_id, :document_id, 'PROOF_OF_DELIVERY')
+                ON CONFLICT (company_id, dispatch_id, document_id) DO NOTHING
+            """),
+            {
+                "id": uuid4(),
+                "company_id": context.company_id,
+                "dispatch_id": dispatch_id,
+                "document_id": document_id,
+            },
+        )
+    connection.execute(
+        text("""
+            UPDATE public.sales_dispatch
+            SET delivery_status=:status,
+                delivered_at=CASE WHEN :status='DELIVERED' THEN now() ELSE delivered_at END,
+                delivery_acknowledged_by=CASE WHEN :status='DELIVERED' THEN :user_id
+                  ELSE delivery_acknowledged_by END
+            WHERE dispatch_id=:id AND company_id=:company_id
+        """),
+        {
+            "status": status,
+            "user_id": context.user_id,
+            "id": dispatch_id,
+            "company_id": context.company_id,
+        },
+    )
+    if status == "DELIVERED":
+        connection.execute(
+            text("""
+                UPDATE public.lr_record SET handed_to_customer_at=now()
+                WHERE company_id=:company_id AND dispatch_id=:dispatch_id
+                  AND handed_to_customer_at IS NULL
+            """),
+            {"company_id": context.company_id, "dispatch_id": dispatch_id},
+        )
+    return jsonify({"dispatch_id": str(dispatch_id), "delivery_status": status})
+
+
+@core_bp.post("/dispatches/<uuid:dispatch_id>/documents")
+@require_internal_company(permission=("dispatch", "write"))
+def attach_dispatch_document(dispatch_id):
+    payload = request.get_json(silent=True) or {}
+    document_id = payload.get("document_id")
+    kind = str(payload.get("document_kind", "OTHER")).upper()
+    if not document_id or kind not in {"DELIVERY_CHALLAN", "PROOF_OF_DELIVERY", "OTHER"}:
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "document_id and supported document_kind are required",
+            }
+        ), 400
+    context = get_security_context()
+    connection = get_db_connection()
+    dispatch = connection.execute(
+        text(
+            "SELECT dispatch_id FROM public.sales_dispatch "
+            "WHERE dispatch_id=:id AND company_id=:company_id"
+        ),
+        {"id": dispatch_id, "company_id": context.company_id},
+    ).scalar_one_or_none()
+    if dispatch is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Dispatch not found"}), 404
+    document_key = connection.execute(
+        text("SELECT storage_key FROM public.document_asset WHERE document_id=:id"),
+        {"id": document_id},
+    ).scalar_one_or_none()
+    if not document_key or not document_key.startswith(
+        f"companies/{context.company_id}/documents/"
+    ):
+        return jsonify(
+            error={
+                "code": "DOCUMENT_COMPANY_MISMATCH",
+                "message": "Document is not owned by the active company",
+            }
+        ), 403
+    claim = claim_business_event(
+        connection,
+        company_id=context.company_id,
+        event_type="DISPATCH_DOCUMENT_ATTACHED",
+        source_type="SALES_DISPATCH",
+        payload=payload,
+    )
+    if claim.missing_key:
+        return jsonify(
+            error={"code": "IDEMPOTENCY_KEY_REQUIRED", "message": "Idempotency-Key must be a UUID"}
+        ), 400
+    if claim.conflict:
+        return jsonify(
+            error={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Key was already used for a different operation",
+            }
+        ), 409
+    connection.execute(
+        text("""
+            INSERT INTO public.dispatch_document
+              (dispatch_document_id, company_id, dispatch_id, document_id, document_kind)
+            VALUES (:id, :company_id, :dispatch_id, :document_id, :kind)
+            ON CONFLICT (company_id, dispatch_id, document_id) DO NOTHING
+        """),
+        {
+            "id": uuid4(),
+            "company_id": context.company_id,
+            "dispatch_id": dispatch_id,
+            "document_id": document_id,
+            "kind": kind,
+        },
+    )
+    return jsonify(
+        {"dispatch_id": str(dispatch_id), "document_id": str(document_id), "document_kind": kind}
     )
 
 
