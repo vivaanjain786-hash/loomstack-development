@@ -1,21 +1,30 @@
 import os
+from pathlib import Path
 from uuid import UUID
 
 import pytest
+from dotenv import load_dotenv
 from sqlalchemy import text
 
 from app import create_app
 from app.extensions import get_engine
 from migrations.target_guard import assert_validation_target
 
-VALIDATION_DATABASE_URL = os.getenv("LOOMSTACK_VALIDATION_DATABASE_URL", "")
-RUN_POSTGRES_INTEGRATION = os.getenv("LOOMSTACK_RUN_POSTGRES_INTEGRATION") == "1"
+load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
+VALIDATION_DATABASE_URL = (
+    os.getenv("LOOMSTACK_VALIDATION_DATABASE_URL", "").strip()
+    or os.getenv("DATABASE_URL", "").strip()
+)
+RUN_POSTGRES_INTEGRATION = (
+    os.getenv("LOOMSTACK_RUN_POSTGRES_INTEGRATION") == "1" and bool(VALIDATION_DATABASE_URL)
+)
 
 pytestmark = pytest.mark.skipif(
     not RUN_POSTGRES_INTEGRATION,
     reason=(
-        "Real Neon integration is disabled. Set LOOMSTACK_RUN_POSTGRES_INTEGRATION=1 "
-        "only for an explicitly authorized validation-branch run."
+        "Real Neon integration needs LOOMSTACK_RUN_POSTGRES_INTEGRATION=1 and a "
+        "DATABASE_URL or LOOMSTACK_VALIDATION_DATABASE_URL in backend/.env; the "
+        "connection is checked against the validation branch before test queries."
     ),
 )
 

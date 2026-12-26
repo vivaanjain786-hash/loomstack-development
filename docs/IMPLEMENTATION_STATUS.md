@@ -42,6 +42,7 @@
 - Mock outbox processor for provider integration retries.
 - Read-only reconciliation of the live Neon validation branch.
 - Migration guard rejects the owner and runtime roles as migration authorities.
+- Neon integration tests load `backend/.env`, require explicit opt-in and verify the target before test queries.
 
 ## Verified
 

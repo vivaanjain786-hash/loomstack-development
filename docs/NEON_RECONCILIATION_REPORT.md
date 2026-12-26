@@ -110,7 +110,8 @@ integration connection and were not exercised.
 | Backend unit suite | PASSED | 113 passed. |
 | Ruff | PASSED | Full backend lint passed after formatting three pre-existing migration lines. |
 | Migration guard regression tests | PASSED | Included in the backend suite; owner/runtime rejection and legacy-history fail-closed checks passed. |
-| Restricted-role live RLS tests | SKIPPED | Connector rejected role-scoped SQL with `INVALID_ARGUMENT`. |
+| Integration harness configuration | PASSED | Loads `backend/.env`, accepts `DATABASE_URL` or the explicit validation URL, requires opt-in, and checks target identity before test queries. Current environment did not satisfy the gate. |
+| Restricted-role live RLS tests | SKIPPED | Connector rejected role-scoped SQL with `INVALID_ARGUMENT`; local `backend/.env` is absent and no process `DATABASE_URL` is set. |
 | Solo/Meghaji and two-tenant isolation | SKIPPED | No live runtime-role test connection or canonical tenant fixtures. |
 | Full database lifecycle and rollback/concurrency tests | SKIPPED | Migration baseline and authorized restricted DB test connection are missing. |
 | Query-plan and workload review | SKIPPED | No live workload/query-statistics access was established. |
