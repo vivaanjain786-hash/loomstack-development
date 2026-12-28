@@ -1,5 +1,7 @@
 import re
 
+from app.routes.catalogue import _sanitize_public_specifications
+
 
 def test_catalogue_blueprints_are_registered(app):
     rules = {rule.rule for rule in app.url_map.iter_rules()}
@@ -17,6 +19,21 @@ def test_catalogue_migration_source_is_reviewable():
     assert "catalogue_quotation" in source
     assert "catalogue_favourite" in source
     assert "FORCE ROW LEVEL SECURITY" in source
+
+
+def test_public_specifications_strip_internal_cost_and_margin_keys():
+    sanitized = _sanitize_public_specifications(
+        {
+            "composition": "100% Cotton",
+            "width_cm": 147,
+            "cost": 180,
+            "unit_cost": 180,
+            "margin": "22%",
+            "internal_notes": "Negotiate rate",
+            "purchase_rate": 175,
+        }
+    )
+    assert sanitized == {"composition": "100% Cotton", "width_cm": 147}
 
 
 def test_gstin_format_validation_shape():

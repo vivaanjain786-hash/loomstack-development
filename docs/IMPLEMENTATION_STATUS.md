@@ -62,15 +62,29 @@
 - Signed transaction-context HMAC implementation and fail-closed PostgreSQL verifier/customer-account RLS applied to the validation branch only. Exactly one matching private DB key is provisioned and verified through `loomstack_app`. See `docs/NEON_RLS_SECURITY_REMEDIATION.md`.
 - Neon integration harness now requires `loomstack_app`, a context signing key, and all 11 synthetic fixture UUID variables when explicitly enabled; missing setup raises a pytest usage error.
 
+- Deterministic mill OCR parsers consolidated in `backend/app/domain/ocr_parsers.py` with
+  `ocr_service.py` orchestration; `backend/app/domain/integrations.py` reuses the canonical
+  helpers without duplicating business rules.
+- Mobile OCR client (`mobile/lib/api_client.dart`) restored with `uploadAndExtractOcr` and
+  `reviewOcrJob`; misplaced `_reviewJob` handler moved into `_OcrWorkflowPageState` in
+  `mobile/lib/main.dart`, and `google_mlkit_barcode_scanning` aligned to `^0.15.0` to match
+  `google_mlkit_text_recognition: ^0.15.0`.
+- Migrations `20261226_01` and `20261226_03` through `20261226_09` hardened for repeatability
+  (`pg_constraint` checks, `DROP POLICY IF EXISTS`, orphan guard on `lr_record`), strict UUID
+  regex backfill in `20261226_05`, signed-context RLS (`public.loomstack_context_is_valid()` plus
+  active company/tenant membership), and removal of the unsigned permissive `inventory_unit`
+  bypass policy from `20261226_08`.
+- Public catalogue pagination now filters before slicing `(page, limit)` and returns `total`;
+  public `specifications` strip reserved internal cost/margin keys.
+
 ## Verified
 
-- Backend: 126 passed, 9 skipped (live Neon integration requires the guarded validation connection and reconciled baseline).
-- Ruff: passed.
-- Current security-remediation verification: all seven Neon integration tests passed through `loomstack_app`; full backend suite 121 passed, 7 opt-in Neon tests skipped by default; Ruff passed.
-- Web: production build passed.
-- Web lint: passed.
-- Git: baseline commit and core-workflow milestone committed.
-- Neon catalog identity and migration-history inspection passed; no live schema writes were made.
+- Backend: 163 passed, 9 skipped (live Neon integration requires explicit opt-in and guarded validation connection).
+- Ruff: passed across `backend/app`, `backend/tests`, and `backend/migrations`.
+- Current security-remediation verification: earlier validation-branch run passed seven Neon integration tests through `loomstack_app`; no live Neon writes were made in this pass.
+- Web: `eslint .` passed and `next build` passed (Next.js 15.5.31, 19/19 static pages).
+- Git: `51a7ffe` committed deterministic OCR parsers and mobile OCR client fixes.
+- Neon catalog identity and migration-history inspection passed earlier; no live schema writes were made in this pass.
 
 ## Remaining
 

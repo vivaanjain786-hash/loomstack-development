@@ -7,9 +7,55 @@ down_revision = "20261226_07"
 branch_labels = None
 depends_on = None
 
+_SIGNED_INTERNAL_COMPANY_PREDICATE = """
+  public.loomstack_context_is_valid()
+  AND NULLIF(current_setting('loomstack.principal_type', TRUE), '') = 'internal'
+  AND company_id = NULLIF(current_setting('loomstack.company_id', TRUE), '')::uuid
+  AND EXISTS (
+    SELECT 1 FROM public.user_company_access access
+    WHERE access.company_id = {table}.company_id
+      AND access.user_id = NULLIF(current_setting('loomstack.user_id', TRUE), '')::uuid
+      AND access.access_status = 'ACTIVE'
+      AND access.revoked_at IS NULL
+  )
+  AND EXISTS (
+    SELECT 1 FROM public.company company
+    JOIN public.tenant_user_access tenant_access
+      ON tenant_access.tenant_id = company.tenant_id
+    WHERE company.company_id = {table}.company_id
+      AND tenant_access.user_id = NULLIF(current_setting('loomstack.user_id', TRUE), '')::uuid
+      AND tenant_access.access_status = 'ACTIVE'
+  )
+"""
+
+
+def _company_policy_sql(table: str) -> str:
+    pred = _SIGNED_INTERNAL_COMPANY_PREDICATE.format(table=table)
+    return f"""
+    DROP POLICY IF EXISTS {table}_company ON public.{table};
+    CREATE POLICY {table}_company ON public.{table}
+      FOR ALL TO loomstack_app
+      USING ({pred})
+      WITH CHECK ({pred});
+    """
+
 
 def upgrade():
-    op.execute("""
+    settings_pred = _SIGNED_INTERNAL_COMPANY_PREDICATE.format(table="catalogue_settings")
+    policies_sql = "\n".join(
+        _company_policy_sql(table)
+        for table in (
+            "catalogue_category",
+            "catalogue_product",
+            "catalogue_product_image",
+            "catalogue_enquiry",
+            "catalogue_enquiry_note",
+            "catalogue_enquiry_activity",
+            "catalogue_quotation",
+            "catalogue_favourite",
+        )
+    )
+    op.execute(f"""
     CREATE TABLE IF NOT EXISTS public.catalogue_settings (
       company_id UUID PRIMARY KEY REFERENCES public.company(company_id),
       slug TEXT NOT NULL UNIQUE,
@@ -44,9 +90,9 @@ def upgrade():
       category_id UUID REFERENCES public.catalogue_category(category_id),
       status TEXT NOT NULL DEFAULT 'DRAFT'
         CHECK (status IN ('DRAFT', 'PUBLISHED', 'UNPUBLISHED', 'ARCHIVED')),
-      published_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+      published_snapshot JSONB NOT NULL DEFAULT '{{}}'::jsonb,
       description TEXT,
-      specifications JSONB NOT NULL DEFAULT '{}'::jsonb,
+      specifications JSONB NOT NULL DEFAULT '{{}}'::jsonb,
       search_tags TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
       featured BOOLEAN NOT NULL DEFAULT FALSE,
       display_price BOOLEAN NOT NULL DEFAULT FALSE,
@@ -125,7 +171,7 @@ def upgrade():
       company_id UUID NOT NULL REFERENCES public.company(company_id),
       actor_user_id UUID REFERENCES public.app_user(user_id),
       activity_type TEXT NOT NULL,
-      payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+      payload JSONB NOT NULL DEFAULT '{{}}'::jsonb,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
 
@@ -172,36 +218,56 @@ def upgrade():
     ALTER TABLE public.catalogue_favourite ENABLE ROW LEVEL SECURITY;
     ALTER TABLE public.catalogue_favourite FORCE ROW LEVEL SECURITY;
 
+    -- Internal signed-context company policies (all writes and private reads).
+    DROP POLICY IF EXISTS catalogue_settings_company ON public.catalogue_settings;
+    DROP POLICY IF EXISTS catalogue_settings_public_read ON public.catalogue_settings;
+    DROP POLICY IF EXISTS catalogue_settings_internal_write ON public.catalogue_settings;
     CREATE POLICY catalogue_settings_company ON public.catalogue_settings
+      FOR ALL TO loomstack_app
+      USING ({settings_pred})
+      WITH CHECK ({settings_pred});
+    CREATE POLICY catalogue_settings_public_read ON public.catalogue_settings
+      FOR SELECT TO loomstack_app
+      USING (current_setting('loomstack.public_catalogue_read', true) = 'true');
+
+    {policies_sql}
+
+    -- Narrow read-only public catalogue policies (never expose unpublished products).
+    DROP POLICY IF EXISTS catalogue_category_public_read ON public.catalogue_category;
+    CREATE POLICY catalogue_category_public_read ON public.catalogue_category
+      FOR SELECT TO loomstack_app
       USING (
-        company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid
-        OR current_setting('loomstack.public_catalogue_read', true)='true'
-      )
-      WITH CHECK (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid);
-    CREATE POLICY catalogue_category_company ON public.catalogue_category
-      USING (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid)
-      WITH CHECK (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid);
-    CREATE POLICY catalogue_product_company ON public.catalogue_product
-      USING (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid)
-      WITH CHECK (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid);
-    CREATE POLICY catalogue_product_image_company ON public.catalogue_product_image
-      USING (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid)
-      WITH CHECK (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid);
-    CREATE POLICY catalogue_enquiry_company ON public.catalogue_enquiry
-      USING (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid)
-      WITH CHECK (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid);
-    CREATE POLICY catalogue_enquiry_note_company ON public.catalogue_enquiry_note
-      USING (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid)
-      WITH CHECK (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid);
-    CREATE POLICY catalogue_enquiry_activity_company ON public.catalogue_enquiry_activity
-      USING (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid)
-      WITH CHECK (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid);
-    CREATE POLICY catalogue_quotation_company ON public.catalogue_quotation
-      USING (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid)
-      WITH CHECK (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid);
-    CREATE POLICY catalogue_favourite_company ON public.catalogue_favourite
-      USING (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid)
-      WITH CHECK (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid);
+        current_setting('loomstack.public_catalogue_read', true) = 'true'
+        AND company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid
+        AND active = TRUE
+      );
+
+    DROP POLICY IF EXISTS catalogue_product_public_read ON public.catalogue_product;
+    CREATE POLICY catalogue_product_public_read ON public.catalogue_product
+      FOR SELECT TO loomstack_app
+      USING (
+        current_setting('loomstack.public_catalogue_read', true) = 'true'
+        AND company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid
+        AND status = 'PUBLISHED'
+      );
+
+    DROP POLICY IF EXISTS catalogue_product_image_public_read ON public.catalogue_product_image;
+    CREATE POLICY catalogue_product_image_public_read ON public.catalogue_product_image
+      FOR SELECT TO loomstack_app
+      USING (
+        current_setting('loomstack.public_catalogue_read', true) = 'true'
+        AND company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid
+        AND active = TRUE
+      );
+
+    DROP POLICY IF EXISTS catalogue_enquiry_public_insert ON public.catalogue_enquiry;
+    CREATE POLICY catalogue_enquiry_public_insert ON public.catalogue_enquiry
+      FOR INSERT TO loomstack_app
+      WITH CHECK (
+        current_setting('loomstack.public_catalogue_read', true) = 'true'
+        AND company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid
+        AND status = 'NEW'
+      );
 
     GRANT SELECT, INSERT, UPDATE ON
       public.catalogue_settings,
@@ -214,10 +280,11 @@ def upgrade():
       public.catalogue_quotation,
       public.catalogue_favourite
     TO loomstack_app;
+
+    -- Do NOT install an unsigned permissive policy on public.inventory_unit.
+    -- Public availability queries must use a dedicated approved projection or
+    -- signed service context so inventory_unit RLS stays fail-closed.
     DROP POLICY IF EXISTS catalogue_inventory_public_company ON public.inventory_unit;
-    CREATE POLICY catalogue_inventory_public_company ON public.inventory_unit
-      USING (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid)
-      WITH CHECK (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid);
     """)
 
 

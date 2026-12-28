@@ -21,6 +21,31 @@ catalogue_bp = Blueprint("catalogue_admin", __name__)
 
 _PUBLIC_RATE_LIMIT: dict[tuple[str, str], list[float]] = {}
 
+_FORBIDDEN_PUBLIC_SPEC_KEYS = {
+    "cost",
+    "cost_price",
+    "unit_cost",
+    "purchase_rate",
+    "purchase_price",
+    "supplier_cost",
+    "landing_cost",
+    "margin",
+    "profit",
+    "profit_margin",
+    "internal_notes",
+    "internal_note",
+}
+
+
+def _sanitize_public_specifications(raw_specs) -> dict:
+    if not isinstance(raw_specs, dict):
+        return {}
+    return {
+        key: value
+        for key, value in raw_specs.items()
+        if str(key).strip().lower() not in _FORBIDDEN_PUBLIC_SPEC_KEYS
+    }
+
 
 def _public_connection(slug: str):
     from flask import current_app
@@ -190,11 +215,6 @@ def public_products(slug):
         mill = str(request.args.get("mill", "")).strip().lower()
         grade = str(request.args.get("grade", "")).strip().lower()
         available_only = str(request.args.get("available", "true")).lower() == "true"
-        params = {
-            "company_id": settings["company_id"],
-            "limit": limit,
-            "offset": (page - 1) * limit,
-        }
         rows = connection.execute(
             text("""
                     SELECT catalogue_product_id, design_id, shade_id, description,
@@ -203,11 +223,10 @@ def public_products(slug):
                     FROM public.catalogue_product
                     WHERE company_id=:company_id AND status='PUBLISHED'
                     ORDER BY featured DESC, published_at DESC
-                    LIMIT :limit OFFSET :offset
                 """),
-            params,
+            {"company_id": settings["company_id"]},
         ).mappings()
-        items = []
+        matched_items = []
         for row in rows:
             availability = _availability(
                 connection, settings["company_id"], row["design_id"], row["shade_id"]
@@ -229,13 +248,13 @@ def public_products(slug):
                 continue
             if available_only and not is_available:
                 continue
-            items.append(
+            matched_items.append(
                 {
                     "catalogue_product_id": str(row["catalogue_product_id"]),
                     "design_id": str(row["design_id"]),
                     "shade_id": str(row["shade_id"]) if row["shade_id"] else None,
                     "description": row["description"],
-                    "specifications": row["specifications"],
+                    "specifications": _sanitize_public_specifications(row["specifications"]),
                     "search_tags": row["search_tags"],
                     "featured": row["featured"],
                     "snapshot": snapshot,
@@ -255,8 +274,17 @@ def public_products(slug):
                     ),
                 }
             )
+        start = (page - 1) * limit
+        items = matched_items[start : start + limit]
         transaction.commit()
-        return jsonify({"page": page, "limit": limit, "items": items})
+        return jsonify(
+            {
+                "page": page,
+                "limit": limit,
+                "total": len(matched_items),
+                "items": items,
+            }
+        )
     except ValueError:
         transaction.rollback()
         return jsonify(error={"code": "INVALID_PAGINATION", "message": "Invalid pagination"}), 400
@@ -309,7 +337,7 @@ def public_product(slug, product_id):
             "design_id": str(row["design_id"]),
             "shade_id": str(row["shade_id"]) if row["shade_id"] else None,
             "description": row["description"],
-            "specifications": row["specifications"],
+            "specifications": _sanitize_public_specifications(row["specifications"]),
             "search_tags": row["search_tags"],
             "featured": row["featured"],
             "snapshot": row["published_snapshot"] or {},

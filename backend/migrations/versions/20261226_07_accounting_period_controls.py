@@ -38,9 +38,50 @@ def upgrade():
     );
     ALTER TABLE public.accounting_period ENABLE ROW LEVEL SECURITY;
     ALTER TABLE public.accounting_period FORCE ROW LEVEL SECURITY;
+
+    DROP POLICY IF EXISTS accounting_period_company ON public.accounting_period;
     CREATE POLICY accounting_period_company ON public.accounting_period
-      USING (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid)
-      WITH CHECK (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid);
+      FOR ALL TO loomstack_app
+      USING (
+        public.loomstack_context_is_valid()
+        AND NULLIF(current_setting('loomstack.principal_type', TRUE), '') = 'internal'
+        AND company_id = NULLIF(current_setting('loomstack.company_id', TRUE), '')::uuid
+        AND EXISTS (
+          SELECT 1 FROM public.user_company_access access
+          WHERE access.company_id = accounting_period.company_id
+            AND access.user_id = NULLIF(current_setting('loomstack.user_id', TRUE), '')::uuid
+            AND access.access_status = 'ACTIVE'
+            AND access.revoked_at IS NULL
+        )
+        AND EXISTS (
+          SELECT 1 FROM public.company company
+          JOIN public.tenant_user_access tenant_access
+            ON tenant_access.tenant_id = company.tenant_id
+          WHERE company.company_id = accounting_period.company_id
+            AND tenant_access.user_id = NULLIF(current_setting('loomstack.user_id', TRUE), '')::uuid
+            AND tenant_access.access_status = 'ACTIVE'
+        )
+      )
+      WITH CHECK (
+        public.loomstack_context_is_valid()
+        AND NULLIF(current_setting('loomstack.principal_type', TRUE), '') = 'internal'
+        AND company_id = NULLIF(current_setting('loomstack.company_id', TRUE), '')::uuid
+        AND EXISTS (
+          SELECT 1 FROM public.user_company_access access
+          WHERE access.company_id = accounting_period.company_id
+            AND access.user_id = NULLIF(current_setting('loomstack.user_id', TRUE), '')::uuid
+            AND access.access_status = 'ACTIVE'
+            AND access.revoked_at IS NULL
+        )
+        AND EXISTS (
+          SELECT 1 FROM public.company company
+          JOIN public.tenant_user_access tenant_access
+            ON tenant_access.tenant_id = company.tenant_id
+          WHERE company.company_id = accounting_period.company_id
+            AND tenant_access.user_id = NULLIF(current_setting('loomstack.user_id', TRUE), '')::uuid
+            AND tenant_access.access_status = 'ACTIVE'
+        )
+      );
     GRANT SELECT, INSERT, UPDATE ON public.accounting_period TO loomstack_app;
     """)
 

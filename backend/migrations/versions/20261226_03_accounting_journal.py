@@ -1,7 +1,8 @@
 """Add idempotent company-scoped accounting journals and approved mappings.
 
-This source migration is not deployed until an approved Neon validation target
-and migration role are available.
+This source migration is not deployed until an approved Neon validation target,
+reconciled baseline, signed-context verifier, and restricted migration role are
+available.
 """
 
 from alembic import op
@@ -11,9 +12,33 @@ down_revision = "20261226_02"
 branch_labels = None
 depends_on = None
 
+_SIGNED_INTERNAL_COMPANY_PREDICATE = """
+  public.loomstack_context_is_valid()
+  AND NULLIF(current_setting('loomstack.principal_type', TRUE), '') = 'internal'
+  AND company_id = NULLIF(current_setting('loomstack.company_id', TRUE), '')::uuid
+  AND EXISTS (
+    SELECT 1 FROM public.user_company_access access
+    WHERE access.company_id = {table}.company_id
+      AND access.user_id = NULLIF(current_setting('loomstack.user_id', TRUE), '')::uuid
+      AND access.access_status = 'ACTIVE'
+      AND access.revoked_at IS NULL
+  )
+  AND EXISTS (
+    SELECT 1 FROM public.company company
+    JOIN public.tenant_user_access tenant_access
+      ON tenant_access.tenant_id = company.tenant_id
+    WHERE company.company_id = {table}.company_id
+      AND tenant_access.user_id = NULLIF(current_setting('loomstack.user_id', TRUE), '')::uuid
+      AND tenant_access.access_status = 'ACTIVE'
+  )
+"""
+
 
 def upgrade():
-    op.execute("""
+    policy_pred = _SIGNED_INTERNAL_COMPANY_PREDICATE.format(table="accounting_policy")
+    journal_pred = _SIGNED_INTERNAL_COMPANY_PREDICATE.format(table="accounting_journal")
+    line_pred = _SIGNED_INTERNAL_COMPANY_PREDICATE.format(table="accounting_journal_line")
+    op.execute(f"""
     CREATE TABLE IF NOT EXISTS public.accounting_policy (
       policy_id UUID PRIMARY KEY,
       company_id UUID NOT NULL REFERENCES public.company(company_id),
@@ -57,15 +82,25 @@ def upgrade():
     ALTER TABLE public.accounting_journal FORCE ROW LEVEL SECURITY;
     ALTER TABLE public.accounting_journal_line ENABLE ROW LEVEL SECURITY;
     ALTER TABLE public.accounting_journal_line FORCE ROW LEVEL SECURITY;
+
+    DROP POLICY IF EXISTS accounting_policy_company ON public.accounting_policy;
     CREATE POLICY accounting_policy_company ON public.accounting_policy
-      USING (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid)
-      WITH CHECK (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid);
+      FOR ALL TO loomstack_app
+      USING ({policy_pred})
+      WITH CHECK ({policy_pred});
+
+    DROP POLICY IF EXISTS accounting_journal_company ON public.accounting_journal;
     CREATE POLICY accounting_journal_company ON public.accounting_journal
-      USING (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid)
-      WITH CHECK (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid);
+      FOR ALL TO loomstack_app
+      USING ({journal_pred})
+      WITH CHECK ({journal_pred});
+
+    DROP POLICY IF EXISTS accounting_journal_line_company ON public.accounting_journal_line;
     CREATE POLICY accounting_journal_line_company ON public.accounting_journal_line
-      USING (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid)
-      WITH CHECK (company_id = NULLIF(current_setting('loomstack.company_id', true), '')::uuid);
+      FOR ALL TO loomstack_app
+      USING ({line_pred})
+      WITH CHECK ({line_pred});
+
     GRANT SELECT, INSERT, UPDATE ON public.accounting_policy TO loomstack_app;
     GRANT SELECT, INSERT, UPDATE ON public.accounting_journal TO loomstack_app;
     GRANT SELECT, INSERT ON public.accounting_journal_line TO loomstack_app;

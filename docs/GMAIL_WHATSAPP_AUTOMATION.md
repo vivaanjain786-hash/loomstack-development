@@ -69,6 +69,8 @@ alembic upgrade head
 
 Migration `20261226_09_gmail_whatsapp_automation.py` adds company-scoped integration sync state. It must be reviewed and approved before production deployment.
 
+> **Signed-context requirement:** `integration_sync_state` uses `public.loomstack_context_is_valid()` with active company and tenant membership checks under `FORCE ROW LEVEL SECURITY`. Before running against a database where this policy is applied, the background worker (`mill_notification_worker.py`) must establish an approved signed transaction context (not only `loomstack.company_id`).
+
 ## Admin API
 
 - `GET /api/v1/integrations/config-status`
