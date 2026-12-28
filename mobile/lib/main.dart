@@ -1,4 +1,7 @@
 // ignore: deprecated_member_use -- keep compatibility with Flutter stable material widgets.
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 import 'package:image_picker/image_picker.dart';
@@ -201,60 +204,6 @@ class _DashboardPageState extends State<DashboardPage> {
       });
     } catch (error) {
       setState(() => _error = error.toString());
-    }
-
-    Future<void> _reviewJob(Map<String, dynamic> job) async {
-      if (job['status'] != 'PENDING_HUMAN_REVIEW') return;
-      final jobId = job['ocr_job_id'].toString();
-      try {
-        final detail = await widget.api.getMap('ocr/jobs/$jobId');
-        final extraction = detail['extraction'];
-        final payload = extraction is Map
-            ? Map<String, dynamic>.from(extraction['raw_payload'] as Map)
-            : <String, dynamic>{};
-        if (!mounted) return;
-        final decision = await showDialog<String>(
-          context: context,
-          builder: (_) => AlertDialog(
-            title: const Text('Review OCR extraction'),
-            content: SingleChildScrollView(
-              child: Text(
-                payload.isEmpty
-                    ? 'No extracted fields.'
-                    : const JsonEncoder.withIndent('  ').convert(payload),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, 'REJECT'),
-                child: const Text('Reject'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, 'APPROVE'),
-                child: const Text('Approve'),
-              ),
-            ],
-          ),
-        );
-        if (decision == null) return;
-        setState(() {
-          _busy = true;
-          _error = null;
-        });
-        await widget.api.post('ocr/jobs/$jobId/review', {
-          'decision': decision,
-          'reason': 'Verified in mobile OCR review',
-        });
-        setState(() => _message =
-            decision == 'APPROVE'
-                ? 'OCR extraction approved.'
-                : 'OCR extraction rejected.');
-        await _load();
-      } catch (error) {
-        if (mounted) setState(() => _error = error.toString());
-      } finally {
-        if (mounted) setState(() => _busy = false);
-      }
     }
   }
 
@@ -981,6 +930,64 @@ class _OcrWorkflowPageState extends State<OcrWorkflowPage> {
           _message =
               'Captured and extracted. Human review is required; no transaction was posted.';
         });
+      }
+      await _load();
+    } catch (error) {
+      if (mounted) setState(() => _error = error.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _reviewJob(Map<String, dynamic> job) async {
+    if (job['status'] != 'PENDING_HUMAN_REVIEW') return;
+    final jobId = job['ocr_job_id'].toString();
+    try {
+      final detail = await widget.api.getMap('ocr/jobs/$jobId');
+      final extraction = detail['extraction'];
+      final payload = extraction is Map && extraction['raw_payload'] is Map
+          ? Map<String, dynamic>.from(extraction['raw_payload'] as Map)
+          : <String, dynamic>{};
+      if (!mounted) return;
+      final decision = await showDialog<String>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('Review OCR extraction'),
+          content: SingleChildScrollView(
+            child: Text(
+              payload.isEmpty
+                  ? 'No extracted fields.'
+                  : const JsonEncoder.withIndent('  ').convert(payload),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, 'REJECT'),
+              child: const Text('Reject'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, 'APPROVE'),
+              child: const Text('Approve'),
+            ),
+          ],
+        ),
+      );
+      if (decision == null) return;
+      setState(() {
+        _busy = true;
+        _error = null;
+      });
+      await widget.api.reviewOcrJob(
+        jobId: jobId,
+        decision: decision,
+        reason: 'Verified in mobile OCR review',
+      );
+      if (mounted) {
+        setState(
+          () => _message = decision == 'APPROVE'
+              ? 'OCR extraction approved.'
+              : 'OCR extraction rejected.',
+        );
       }
       await _load();
     } catch (error) {

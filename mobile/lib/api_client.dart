@@ -2,9 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:uuid/uuid.dart';
-
 import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
 
 class LoomStackApi {
   LoomStackApi({required this.baseUrl});
@@ -112,14 +111,15 @@ class LoomStackApi {
     final name =
         file.uri.pathSegments.isEmpty ? 'document' : file.uri.pathSegments.last;
     final grant = await post(
-        'documents/upload-url',
-        {
-          'mime_type': mimeType,
-          'checksum_sha256': checksum,
-          'byte_size': bytes.length,
-          'original_filename': name,
-        },
-        idempotencyKey: uploadId);
+      'documents/upload-url',
+      {
+        'mime_type': mimeType,
+        'checksum_sha256': checksum,
+        'byte_size': bytes.length,
+        'original_filename': name,
+      },
+      idempotencyKey: uploadId,
+    );
     final headers = Map<String, String>.from(grant['headers'] as Map);
     headers['x-amz-meta-sha256'] = checksum;
     headers['x-amz-meta-company-id'] = companyId!;
@@ -149,14 +149,88 @@ class LoomStackApi {
       );
     }
     return post(
-        'documents/confirm-upload',
-        {
-          'storage_key': grant['storage_key'],
-          'checksum_sha256': checksum,
-          'mime_type': mimeType,
-          'original_filename': name,
-        },
-        idempotencyKey: uploadId);
+      'documents/confirm-upload',
+      {
+        'storage_key': grant['storage_key'],
+        'checksum_sha256': checksum,
+        'mime_type': mimeType,
+        'original_filename': name,
+      },
+      idempotencyKey: uploadId,
+    );
+  }
+
+  Future<Map<String, dynamic>> uploadAndExtractOcr({
+    required File file,
+    required String mimeType,
+    required String millName,
+    required String rawText,
+    String documentType = 'GENERIC',
+    String? brand,
+    String? barcodeRaw,
+    String? workflowContext,
+    String? idempotencyKey,
+  }) async {
+    final opId = idempotencyKey ?? const Uuid().v4();
+    final bytes = await file.readAsBytes();
+    final checksum = sha256.convert(bytes).toString();
+    final originalFilename =
+        file.uri.pathSegments.isEmpty ? 'document' : file.uri.pathSegments.last;
+
+    // 1. Upload original document immutably to private object storage.
+    final uploaded = await uploadDocument(
+      file,
+      mimeType: mimeType,
+      idempotencyKey: opId,
+    );
+
+    // 2. Register OCR job with on-device ML Kit engine metadata.
+    final job = await post(
+      'ocr/jobs',
+      {
+        'mill_name': millName,
+        'storage_key': uploaded['storage_key'],
+        'checksum_sha256': checksum,
+        'mime_type': mimeType,
+        'byte_size': bytes.length,
+        'original_filename': originalFilename,
+        'engine': 'mlkit-android',
+        'engine_version': 'google-mlkit-latin',
+        if (workflowContext != null) 'workflow_context': workflowContext,
+      },
+      idempotencyKey: opId,
+    );
+
+    // If an identical SHA-256 document was already processed, return it cleanly.
+    if (job['duplicate'] == true) {
+      return job;
+    }
+
+    // 3. Submit on-device raw_text and barcode for deterministic mill parsing.
+    return post(
+      'ocr/jobs/${job['ocr_job_id']}/extract',
+      {
+        'mill_name': millName,
+        'document_type': documentType,
+        'raw_text': rawText,
+        'engine_version': 'mlkit-android',
+        if (brand != null) 'brand': brand,
+        if (barcodeRaw != null) 'barcode_raw': barcodeRaw,
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>> reviewOcrJob({
+    required String jobId,
+    required String decision, // 'APPROVE' or 'REJECT'
+    Map<String, dynamic>? correctedPayload,
+    String? reason,
+  }) {
+    return post('ocr/jobs/$jobId/review', {
+      'decision': decision,
+      if (correctedPayload != null) 'corrected_payload': correctedPayload,
+      if (reason != null) 'reason': reason,
+    });
   }
 
   Map<String, dynamic> _decode(http.Response response) {
