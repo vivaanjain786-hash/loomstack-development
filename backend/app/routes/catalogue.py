@@ -1,14 +1,14 @@
 import json
 import re
-import time
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 from sqlalchemy import text
 
 from app.extensions import get_engine
 from app.security.idempotency import claim_business_event
+from app.security.rate_limit import check_rate_limit
 from app.security.tenant_context import (
     get_db_connection,
     get_security_context,
@@ -18,8 +18,6 @@ from app.security.tenant_context import (
 
 public_catalogue_bp = Blueprint("catalogue", __name__)
 catalogue_bp = Blueprint("catalogue_admin", __name__)
-
-_PUBLIC_RATE_LIMIT: dict[tuple[str, str], list[float]] = {}
 
 _FORBIDDEN_PUBLIC_SPEC_KEYS = {
     "cost",
@@ -98,7 +96,29 @@ def _public_settings(connection, company_id):
     )
 
 
-def _availability(connection, company_id, design_id, shade_id):
+def _availability(connection, company_id, design_id, shade_id, *, public_mode: bool = False):
+    if public_mode:
+        row = (
+            connection.execute(
+                text(
+                    "SELECT metres, takas, rolls "
+                    "FROM public.catalogue_public_availability("
+                    ":company_id, :design_id, :shade_id)"
+                ),
+                {
+                    "company_id": company_id,
+                    "design_id": design_id,
+                    "shade_id": shade_id,
+                },
+            )
+            .mappings()
+            .one()
+        )
+        return {
+            "metres": Decimal(str(row["metres"] or 0)),
+            "takas": int(row["takas"] or 0),
+            "rolls": int(row["rolls"] or 0),
+        }
     rows = connection.execute(
         text("""
                 SELECT unit_type, unit_status,
@@ -154,6 +174,7 @@ def public_home(slug):
                 settings["company_id"],
                 product["design_id"],
                 product["shade_id"],
+                public_mode=True,
             )
             snapshot = product["published_snapshot"] or {}
             items.append(
@@ -229,7 +250,11 @@ def public_products(slug):
         matched_items = []
         for row in rows:
             availability = _availability(
-                connection, settings["company_id"], row["design_id"], row["shade_id"]
+                connection,
+                settings["company_id"],
+                row["design_id"],
+                row["shade_id"],
+                public_mode=True,
             )
             is_available = sum(availability.values()) > 0
             snapshot = row["published_snapshot"] or {}
@@ -319,7 +344,11 @@ def public_product(slug, product_id):
                 error={"code": "NOT_FOUND", "message": "Published product not found"}
             ), 404
         availability = _availability(
-            connection, settings["company_id"], row["design_id"], row["shade_id"]
+            connection,
+            settings["company_id"],
+            row["design_id"],
+            row["shade_id"],
+            public_mode=True,
         )
         images = connection.execute(
             text("""
@@ -529,16 +558,17 @@ def public_submit_enquiry(slug):
 
     client_ip = request.headers.get("X-Forwarded-For", request.remote_addr or "unknown").split(",")[
         0
-    ]
-    now = time.monotonic()
-    key = (slug, client_ip)
-    attempts = [timestamp for timestamp in _PUBLIC_RATE_LIMIT.get(key, []) if now - timestamp < 600]
-    if len(attempts) >= 20:
+    ].strip()
+    allowed = check_rate_limit(
+        f"catalogue:enquiry:{slug}:{client_ip}",
+        limit=20,
+        window_seconds=600,
+        redis_url=str(current_app.config.get("REDIS_URL", "")),
+    )
+    if not allowed:
         transaction.rollback()
         connection.close()
         return jsonify(error={"code": "RATE_LIMITED", "message": "Too many enquiries"}), 429
-    attempts.append(now)
-    _PUBLIC_RATE_LIMIT[key] = attempts
 
     idempotency = str(request.headers.get("Idempotency-Key", "")).strip()
     if not idempotency:
@@ -1037,6 +1067,79 @@ def attach_catalogue_image(product_id):
         },
     )
     return jsonify({"image_id": str(image_id), "status": "ATTACHED"}), 201
+
+
+@catalogue_bp.get("/catalogue/products/<uuid:product_id>/images")
+@require_internal_company(permission=("catalogue", "read"))
+def list_catalogue_images(product_id):
+    context = get_security_context()
+    rows = (
+        get_db_connection()
+        .execute(
+            text("""
+                SELECT image_id, catalogue_product_id, document_id,
+                       sort_order, cover, active, created_at
+                FROM public.catalogue_product_image
+                WHERE company_id=:company_id
+                  AND catalogue_product_id=:product_id
+                  AND active=TRUE
+                ORDER BY cover DESC, sort_order, created_at
+            """),
+            {"company_id": context.company_id, "product_id": product_id},
+        )
+        .mappings()
+    )
+    return jsonify([dict(row) for row in rows])
+
+
+@catalogue_bp.patch("/catalogue/products/<uuid:product_id>/images/<uuid:image_id>")
+@require_internal_company(permission=("catalogue", "write"))
+def update_catalogue_image(product_id, image_id):
+    payload = request.get_json(silent=True) or {}
+    context = get_security_context()
+    connection = get_db_connection()
+    existing = connection.execute(
+        text("""
+            SELECT image_id FROM public.catalogue_product_image
+            WHERE company_id=:company_id
+              AND catalogue_product_id=:product_id
+              AND image_id=:image_id
+              AND active=TRUE
+        """),
+        {"company_id": context.company_id, "product_id": product_id, "image_id": image_id},
+    ).scalar_one_or_none()
+    if existing is None:
+        return jsonify(error={"code": "NOT_FOUND", "message": "Catalogue image not found"}), 404
+    if payload.get("cover") is True:
+        connection.execute(
+            text("""
+                UPDATE public.catalogue_product_image
+                SET cover=FALSE
+                WHERE company_id=:company_id AND catalogue_product_id=:product_id
+            """),
+            {"company_id": context.company_id, "product_id": product_id},
+        )
+    updates = []
+    params = {"company_id": context.company_id, "product_id": product_id, "image_id": image_id}
+    if "sort_order" in payload:
+        updates.append("sort_order=:sort_order")
+        params["sort_order"] = int(payload["sort_order"])
+    if "cover" in payload:
+        updates.append("cover=:cover")
+        params["cover"] = bool(payload["cover"])
+    if not updates:
+        return jsonify(error={"code": "VALIDATION_ERROR", "message": "No fields to update"}), 400
+    connection.execute(
+        text(f"""
+            UPDATE public.catalogue_product_image
+            SET {", ".join(updates)}
+            WHERE company_id=:company_id
+              AND catalogue_product_id=:product_id
+              AND image_id=:image_id
+        """),
+        params,
+    )
+    return jsonify({"image_id": str(image_id), "status": "UPDATED"})
 
 
 @catalogue_bp.delete("/catalogue/products/<uuid:product_id>/images/<uuid:image_id>")

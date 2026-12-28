@@ -17,7 +17,24 @@ def gmail_notification_idempotency_key(message_id: str) -> str:
     return f"gmail:{message_id}:whatsapp"
 
 
-def _set_company(connection, company_id: str) -> None:
+def _set_company(connection, company_id: str, config=None) -> None:
+    """Apply signed transaction context when configured, otherwise company GUC."""
+    cfg = config or {}
+    signing_key = str(cfg.get("DATABASE_CONTEXT_SIGNING_KEY") or "").strip()
+    system_user_id = str(cfg.get("GMAIL_SYSTEM_USER_ID") or "").strip()
+    tenant_id = str(cfg.get("GMAIL_TENANT_ID") or "").strip() or None
+    if signing_key and system_user_id:
+        from app.security.signed_context import apply_signed_transaction_context
+
+        apply_signed_transaction_context(
+            connection,
+            signing_key,
+            user_id=system_user_id,
+            tenant_id=tenant_id,
+            company_id=company_id,
+            principal_type="internal",
+        )
+        return
     connection.execute(
         text("SELECT set_config('loomstack.company_id', :company_id, true)"),
         {"company_id": company_id},
@@ -62,7 +79,7 @@ def _sync_state(connection, company_id: str, environment: str, status: str, erro
 
 def ingest_gmail_email(engine, company_id: str, email: dict[str, Any], config):
     with engine.begin() as connection:
-        _set_company(connection, company_id)
+        _set_company(connection, company_id, config)
         existing = (
             connection.execute(
                 text("""
@@ -255,7 +272,7 @@ def process_whatsapp_outbox(engine, company_id: str, config, limit=50):
     processed = 0
     retrying = 0
     with engine.begin() as connection:
-        _set_company(connection, company_id)
+        _set_company(connection, company_id, config)
         messages = connection.execute(
             text("""
                     SELECT o.outbox_id, o.event_id, o.attempts, o.status,
@@ -382,7 +399,7 @@ def poll_gmail_once(engine, config):
             "reason": "GMAIL_COMPANY_ID is required",
         }
     with engine.begin() as connection:
-        _set_company(connection, company_id)
+        _set_company(connection, company_id, config)
         _sync_state(connection, company_id, environment, "RUNNING")
     try:
         service = get_gmail_service(config=config)
@@ -397,7 +414,7 @@ def poll_gmail_once(engine, config):
             malformed += 1 if result.get("malformed") else 0
         wa_result = process_whatsapp_outbox(engine, company_id, config)
         with engine.begin() as connection:
-            _set_company(connection, company_id)
+            _set_company(connection, company_id, config)
             _sync_state(connection, company_id, environment, "SUCCESS")
         return {
             "status": "SUCCESS",
@@ -409,13 +426,13 @@ def poll_gmail_once(engine, config):
     except RuntimeError as exc:
         status = "EXPIRED" if str(exc) == "GMAIL_OAUTH_EXPIRED" else "FAILED"
         with engine.begin() as connection:
-            _set_company(connection, company_id)
+            _set_company(connection, company_id, config)
             _sync_state(connection, company_id, environment, status, exc)
         return {"status": status, "processed": 0, "error": str(exc)}
     except Exception as exc:
         logger.exception("Gmail polling failed")
         with engine.begin() as connection:
-            _set_company(connection, company_id)
+            _set_company(connection, company_id, config)
             _sync_state(connection, company_id, environment, "FAILED", exc)
         return {"status": "FAILED", "processed": 0, "error": str(exc)}
 

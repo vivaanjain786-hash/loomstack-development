@@ -282,9 +282,53 @@ def upgrade():
     TO loomstack_app;
 
     -- Do NOT install an unsigned permissive policy on public.inventory_unit.
-    -- Public availability queries must use a dedicated approved projection or
-    -- signed service context so inventory_unit RLS stays fail-closed.
+    -- Public availability queries use the narrow read-only projection below so
+    -- public.inventory_unit RLS stays fail-closed.
     DROP POLICY IF EXISTS catalogue_inventory_public_company ON public.inventory_unit;
+
+    CREATE OR REPLACE FUNCTION public.catalogue_public_availability(
+      p_company_id UUID,
+      p_design_id UUID,
+      p_shade_id UUID
+    )
+    RETURNS TABLE (metres NUMERIC, takas BIGINT, rolls BIGINT)
+    LANGUAGE plpgsql
+    STABLE
+    SECURITY DEFINER
+    SET search_path = pg_catalog, public
+    AS $pub_avail$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1
+        FROM public.catalogue_settings cs
+        JOIN public.catalogue_product cp
+          ON cp.company_id = cs.company_id
+        WHERE cs.company_id = p_company_id
+          AND cs.display_availability = TRUE
+          AND cp.design_id = p_design_id
+          AND (p_shade_id IS NULL OR cp.shade_id = p_shade_id)
+          AND cp.status = 'PUBLISHED'
+      ) THEN
+        RETURN QUERY SELECT 0::NUMERIC, 0::BIGINT, 0::BIGINT;
+        RETURN;
+      END IF;
+
+      RETURN QUERY
+      SELECT
+        COALESCE(SUM(iu.measured_metres), 0)::NUMERIC AS metres,
+        COALESCE(COUNT(*) FILTER (WHERE iu.unit_type = 'TAKA'), 0)::BIGINT AS takas,
+        COALESCE(COUNT(*) FILTER (WHERE iu.unit_type = 'ROLL'), 0)::BIGINT AS rolls
+      FROM public.inventory_unit iu
+      WHERE iu.company_id = p_company_id
+        AND iu.design_id = p_design_id
+        AND (p_shade_id IS NULL OR iu.shade_id = p_shade_id)
+        AND iu.unit_status = 'AVAILABLE';
+    END;
+    $pub_avail$;
+
+    REVOKE ALL ON FUNCTION public.catalogue_public_availability(UUID, UUID, UUID) FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION public.catalogue_public_availability(UUID, UUID, UUID)
+      TO loomstack_app;
     """)
 
 

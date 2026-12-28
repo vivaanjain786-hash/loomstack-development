@@ -105,3 +105,43 @@ def verify_transaction_context(
         return True
     except (KeyError, TypeError, ValueError, json.JSONDecodeError):
         return False
+
+
+def apply_signed_transaction_context(
+    connection: Any,
+    encoded_key: str,
+    *,
+    user_id: str,
+    tenant_id: str | None,
+    company_id: str,
+    customer_account_id: str | None = None,
+    principal_type: str = "internal",
+) -> SignedTransactionContext:
+    """Sign and apply transaction-local LoomStack context settings on one connection."""
+    from sqlalchemy import text
+
+    backend_pid = connection.execute(text("SELECT pg_backend_pid()")).scalar_one()
+    signed = sign_transaction_context(
+        encoded_key,
+        user_id=user_id,
+        tenant_id=tenant_id,
+        company_id=company_id,
+        customer_account_id=customer_account_id,
+        principal_type=principal_type,
+        backend_pid=backend_pid,
+    )
+    settings = {
+        "loomstack.user_id": user_id,
+        "loomstack.tenant_id": tenant_id or "",
+        "loomstack.company_id": company_id,
+        "loomstack.customer_account_id": customer_account_id or "",
+        "loomstack.principal_type": principal_type,
+        "loomstack.context_payload": signed.payload,
+        "loomstack.context_signature": signed.signature,
+    }
+    for setting, value in settings.items():
+        connection.execute(
+            text("SELECT set_config(:setting, :value, true)"),
+            {"setting": setting, "value": value},
+        )
+    return signed

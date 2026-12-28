@@ -7,6 +7,8 @@ def test_catalogue_blueprints_are_registered(app):
     rules = {rule.rule for rule in app.url_map.iter_rules()}
     assert "/api/v1/public/catalogue/<slug>" in rules
     assert "/api/v1/catalogue/products/publish" in rules
+    assert "/api/v1/catalogue/products/<uuid:product_id>/images" in rules
+    assert "/api/v1/catalogue/products/<uuid:product_id>/images/<uuid:image_id>" in rules
     assert "/api/v1/catalogue/enquiries/<uuid:enquiry_id>/convert" in rules
 
 

@@ -117,3 +117,50 @@ def test_invalid_signature_is_rejected_without_raising():
         settings=settings,
         now=1_800_000_001,
     )
+
+
+def test_apply_signed_transaction_context_and_worker_helper():
+    from app.security.signed_context import apply_signed_transaction_context
+    from integrations.mill_notification_worker import _set_company
+
+    captured = {}
+
+    class FakeResult:
+        def scalar_one(self):
+            return 456
+
+    class FakeConnection:
+        def execute(self, statement, params=None):
+            sql = str(statement)
+            if "pg_backend_pid" in sql:
+                return FakeResult()
+            if params and "setting" in params:
+                captured[params["setting"]] = params["value"]
+            return FakeResult()
+
+    conn = FakeConnection()
+    signed = apply_signed_transaction_context(
+        conn,
+        KEY,
+        user_id=CLAIMS["user_id"],
+        tenant_id=CLAIMS["tenant_id"],
+        company_id=CLAIMS["company_id"],
+        principal_type="internal",
+    )
+    assert captured["loomstack.context_payload"] == signed.payload
+    assert captured["loomstack.context_signature"] == signed.signature
+    assert captured["loomstack.principal_type"] == "internal"
+
+    captured.clear()
+    _set_company(
+        conn,
+        CLAIMS["company_id"],
+        {
+            "DATABASE_CONTEXT_SIGNING_KEY": KEY,
+            "GMAIL_SYSTEM_USER_ID": CLAIMS["user_id"],
+            "GMAIL_TENANT_ID": CLAIMS["tenant_id"],
+        },
+    )
+    assert captured["loomstack.user_id"] == CLAIMS["user_id"]
+    assert captured["loomstack.company_id"] == CLAIMS["company_id"]
+    assert "loomstack.context_signature" in captured

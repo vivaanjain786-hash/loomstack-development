@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { PublicProductEnquiry } from "@/components/PublicProductEnquiry";
 
 type PageProps = { params: Promise<{ slug: string; productId: string }> };
 
@@ -38,6 +39,8 @@ export default async function PublicProductPage({ params }: PageProps) {
   }
   const product = await response.json();
   const snapshot = product.snapshot ?? {};
+  const specifications = (product.specifications ?? {}) as Record<string, unknown>;
+  const specEntries = Object.entries(specifications);
   return (
     <main className="portal-shell">
       <header className="portal-header">
@@ -54,6 +57,16 @@ export default async function PublicProductPage({ params }: PageProps) {
         {snapshot.shade_number && <p><b>Shade:</b> {String(snapshot.shade_number)}</p>}
         {snapshot.grade && <p><b>Grade:</b> {String(snapshot.grade)}</p>}
         {product.description && <p>{String(product.description)}</p>}
+        {specEntries.length > 0 && (
+          <div>
+            <h2>Specifications</h2>
+            <ul>
+              {specEntries.map(([key, value]) => (
+                <li key={key}><b>{key}:</b> {String(value)}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         {product.availability && (
           <p>
             <b>Availability:</b> {String(product.availability.metres)} metres,{" "}
@@ -62,6 +75,12 @@ export default async function PublicProductPage({ params }: PageProps) {
         )}
         {product.price && <p><b>Wholesale price:</b> ₹{String(product.price)}</p>}
       </section>
+      <PublicProductEnquiry
+        slug={slug}
+        catalogueProductId={String(product.catalogue_product_id)}
+        designId={String(product.design_id)}
+        shadeId={product.shade_id ? String(product.shade_id) : null}
+      />
     </main>
   );
 }

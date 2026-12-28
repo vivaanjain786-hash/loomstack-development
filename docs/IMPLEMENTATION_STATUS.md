@@ -76,14 +76,27 @@
   bypass policy from `20261226_08`.
 - Public catalogue pagination now filters before slicing `(page, limit)` and returns `total`;
   public `specifications` strip reserved internal cost/margin keys.
+- Signed worker transaction context helper (`apply_signed_transaction_context`) added in
+  `backend/app/security/signed_context.py` and wired into `mill_notification_worker.py` when
+  `DATABASE_CONTEXT_SIGNING_KEY` and `GMAIL_SYSTEM_USER_ID` are set.
+- Read-only `SECURITY DEFINER` availability projection `public.catalogue_public_availability`
+  added in migration `20261226_08` (returns aggregate metres/takas/rolls only for `PUBLISHED`
+  products when `display_availability=TRUE`) and wired into public catalogue routes so
+  `public.inventory_unit` stays fail-closed.
+- Shared-store rate limiter (`backend/app/security/rate_limit.py`) supporting `REDIS_URL` with
+  bounded in-memory fallback wired into public enquiry submission.
+- Catalogue admin UI expanded with categories, checkbox bulk publish, product image
+  listing/cover/reorder/delete (`GET`/`PATCH`/`DELETE` image routes), and enquiry status
+  actions; public product detail page now includes specifications and an enquiry/share form.
 
 ## Verified
 
-- Backend: 163 passed, 9 skipped (live Neon integration requires explicit opt-in and guarded validation connection).
-- Ruff: passed across `backend/app`, `backend/tests`, and `backend/migrations`.
+- Backend: 167 passed, 9 skipped (live Neon integration requires explicit opt-in and guarded validation connection).
+- Opt-in Neon test gate check: confirmed `loomstack_app` URL and signing key are set; stopped cleanly on missing `LOOMSTACK_RLS_TEST_NO_TENANT_USER_ID` fixture UUID (no writes performed).
+- Ruff: passed across `backend/app`, `backend/tests`, `backend/migrations`, and `backend/integrations`.
 - Current security-remediation verification: earlier validation-branch run passed seven Neon integration tests through `loomstack_app`; no live Neon writes were made in this pass.
 - Web: `eslint .` passed and `next build` passed (Next.js 15.5.31, 19/19 static pages).
-- Git: `51a7ffe` committed deterministic OCR parsers and mobile OCR client fixes.
+- Git: `51a7ffe` and `0f0c9b2` committed earlier; latest milestone committed and pushed.
 - Neon catalog identity and migration-history inspection passed earlier; no live schema writes were made in this pass.
 
 ## Remaining

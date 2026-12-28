@@ -53,3 +53,7 @@ def test_catalogue_migration_does_not_bypass_inventory_rls():
     assert "CREATE POLICY catalogue_inventory_public_company" not in m08
     assert "DROP POLICY IF EXISTS catalogue_inventory_public_company" in m08
     assert "status = 'PUBLISHED'" in m08
+    assert "FUNCTION public.catalogue_public_availability" in m08
+    assert "SECURITY DEFINER" in m08
+    assert "REVOKE ALL ON FUNCTION public.catalogue_public_availability" in m08
+    assert "GRANT EXECUTE ON FUNCTION public.catalogue_public_availability" in m08
