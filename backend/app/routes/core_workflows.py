@@ -1,15 +1,17 @@
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from flask import Blueprint, jsonify, request
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
+from app.domain.accounting import parse_money, validate_note_amounts
 from app.domain.accounting_repository import (
     post_credit_debit_note,
     post_customer_payment,
 )
-from app.domain.business_rules import financial_year, round_up
+from app.domain.business_rules import financial_year
 from app.domain.dispatch import delivery_status_error, dispatch_quantity_error
 from app.security.idempotency import claim_business_event
 from app.security.tenant_context import (
@@ -185,18 +187,66 @@ def verify_receipt(receipt_id):
     )
 
 
+@core_bp.get("/payments")
+@require_internal_company(permission=("billing", "read"))
+def list_payments():
+    context = get_security_context()
+    connection = get_db_connection()
+    rows = connection.execute(
+        text(
+            """
+            SELECT
+              pr.payment_receipt_id, pr.customer_account_id, pr.receipt_date,
+              pr.amount, pr.payment_mode, pr.reference, pr.status,
+              pr.bank_account_id, pr.created_by, pr.reversed_at, pr.reversal_journal_id,
+              COALESCE(pa.allocated, 0) AS allocated_amount,
+              pr.amount - COALESCE(pa.allocated, 0) AS unapplied_advance,
+              q.journal_id, j.status AS journal_status
+            FROM public.payment_receipt pr
+            LEFT JOIN (
+              SELECT company_id, payment_receipt_id, SUM(amount) AS allocated
+              FROM public.payment_allocation
+              WHERE company_id = :company_id AND reversed_at IS NULL
+              GROUP BY company_id, payment_receipt_id
+            ) pa ON pa.company_id = pr.company_id
+                AND pa.payment_receipt_id = pr.payment_receipt_id
+            LEFT JOIN public.accounting_source_queue q
+              ON q.company_id = pr.company_id
+             AND q.source_type = 'PAYMENT_RECEIPT'
+             AND q.source_id = pr.payment_receipt_id
+            LEFT JOIN public.journal_entry j
+              ON j.company_id = q.company_id AND j.journal_id = q.journal_id
+            WHERE pr.company_id = :company_id
+            ORDER BY pr.receipt_date DESC, pr.payment_receipt_id DESC
+            LIMIT 200
+            """
+        ),
+        {"company_id": context.company_id},
+    ).mappings()
+    return jsonify([_row(row) for row in rows])
+
+
 @core_bp.post("/payments")
 @require_internal_company(permission=("billing", "write"))
 def create_payment():
     payload = request.get_json(silent=True) or {}
     customer_account_id = payload.get("customer_account_id")
     try:
-        amount = Decimal(str(payload.get("amount", "0")))
-        if not amount.is_finite():
-            raise ValueError
+        amount = parse_money(payload.get("amount"), field="amount")
+        receipt_date = (
+            date.fromisoformat(str(payload["receipt_date"]))
+            if payload.get("receipt_date")
+            else date.today()
+        )
+        bank_account_id = (
+            UUID(str(payload["bank_account_id"])) if payload.get("bank_account_id") else None
+        )
     except (ValueError, TypeError):
         return jsonify(
-            error={"code": "VALIDATION_ERROR", "message": "amount must be a finite number"}
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "Valid amount (2dp), receipt_date and bank_account_id are required",
+            }
         ), 400
     allocations = payload.get("allocations", [])
     if not customer_account_id or amount <= 0:
@@ -228,6 +278,22 @@ def create_payment():
     if account is None:
         return jsonify(error={"code": "NOT_FOUND", "message": "Customer account not found"}), 404
 
+    if bank_account_id is not None:
+        bank_exists = connection.execute(
+            text(
+                """
+                SELECT bank_account_id
+                FROM public.cash_bank_account
+                WHERE company_id = :company_id AND bank_account_id = :bank_account_id
+                """
+            ),
+            {"company_id": context.company_id, "bank_account_id": bank_account_id},
+        ).scalar_one_or_none()
+        if bank_exists is None:
+            return jsonify(
+                error={"code": "NOT_FOUND", "message": "Bank/cash account not found for company"}
+            ), 404
+
     claim = claim_business_event(
         connection,
         company_id=context.company_id,
@@ -250,7 +316,7 @@ def create_payment():
         receipt = (
             connection.execute(
                 text(
-                    "SELECT payment_receipt_id, amount FROM public.payment_receipt "
+                    "SELECT payment_receipt_id, amount, status FROM public.payment_receipt "
                     "WHERE payment_receipt_id=:id AND company_id=:company_id"
                 ),
                 {"id": claim.source_id, "company_id": context.company_id},
@@ -269,28 +335,46 @@ def create_payment():
             {
                 "payment_receipt_id": str(receipt["payment_receipt_id"]),
                 "amount": str(receipt["amount"]),
+                "status": receipt["status"],
                 "duplicate": True,
             }
         )
 
-    allocated_total = Decimal("0")
+    allocated_total = Decimal("0.00")
+    seen_invoices: set[str] = set()
+    normalized_allocations: list[tuple[str, Decimal]] = []
     for allocation in allocations:
+        if not isinstance(allocation, dict) or not allocation.get("invoice_id"):
+            return jsonify(
+                error={
+                    "code": "VALIDATION_ERROR",
+                    "message": "Each allocation must include invoice_id and positive amount",
+                }
+            ), 400
         try:
-            allocation_amount = Decimal(str(allocation.get("amount", "0")))
-            if not allocation_amount.is_finite():
-                raise ValueError
+            invoice_uuid = str(UUID(str(allocation["invoice_id"])))
+            allocation_amount = parse_money(allocation.get("amount"), field="allocation.amount")
         except (ValueError, TypeError, AttributeError):
             return jsonify(
                 error={
                     "code": "VALIDATION_ERROR",
-                    "message": "Allocation amounts must be finite numbers",
+                    "message": "Allocation invoice_id must be a UUID and amount valid (2dp)",
                 }
             ), 400
         if allocation_amount <= 0:
             return jsonify(
                 error={"code": "VALIDATION_ERROR", "message": "Allocation amounts must be positive"}
             ), 400
+        if invoice_uuid in seen_invoices:
+            return jsonify(
+                error={
+                    "code": "DUPLICATE_ALLOCATION",
+                    "message": "Duplicate invoice_id in payment allocations",
+                }
+            ), 400
+        seen_invoices.add(invoice_uuid)
         allocated_total += allocation_amount
+        normalized_allocations.append((invoice_uuid, allocation_amount))
     if allocated_total > amount:
         return jsonify(
             error={"code": "OVER_ALLOCATION", "message": "Allocations exceed receipt amount"}
@@ -303,36 +387,37 @@ def create_payment():
             """
             INSERT INTO public.payment_receipt
               (payment_receipt_id, company_id, customer_account_id, receipt_date,
-               amount, payment_mode, reference, status)
+               amount, payment_mode, reference, status, bank_account_id, created_by)
             VALUES
               (:receipt_id, :company_id, :customer_account_id, :receipt_date,
-               :amount, :payment_mode, :reference, 'POSTED')
+               :amount, :payment_mode, :reference, 'RECORDED', :bank_account_id, :created_by)
             """
         ),
         {
             "receipt_id": receipt_id,
             "company_id": context.company_id,
             "customer_account_id": customer_account_id,
-            "receipt_date": payload.get("receipt_date", date.today()),
-            "amount": round_up(amount),
-            "payment_mode": payload.get("payment_mode", "BANK"),
+            "receipt_date": receipt_date,
+            "amount": amount,
+            "payment_mode": str(payload.get("payment_mode", "BANK")).strip().upper(),
             "reference": payload.get("reference"),
+            "bank_account_id": bank_account_id,
+            "created_by": context.user_id,
         },
     )
-    for allocation in allocations:
-        invoice_id = allocation.get("invoice_id")
-        allocation_amount = round_up(Decimal(str(allocation["amount"])))
+    for invoice_id, allocation_amount in sorted(normalized_allocations, key=lambda x: x[0]):
         invoice = (
             connection.execute(
                 text(
                     """
-                SELECT invoice_id, customer_account_id, grand_total
-                FROM public.sales_invoice
-                WHERE invoice_id = :invoice_id
-                  AND company_id = :company_id
-                  AND customer_account_id = :customer_account_id
-                FOR UPDATE
-                """
+                    SELECT invoice_id, customer_account_id, grand_total, status
+                    FROM public.sales_invoice
+                    WHERE invoice_id = :invoice_id
+                      AND company_id = :company_id
+                      AND customer_account_id = :customer_account_id
+                      AND status = 'ISSUED'
+                    FOR UPDATE
+                    """
                 ),
                 {
                     "invoice_id": invoice_id,
@@ -345,31 +430,55 @@ def create_payment():
         )
         if invoice is None:
             return jsonify(
-                error={"code": "NOT_FOUND", "message": "Invoice not found for customer"}
+                error={"code": "NOT_FOUND", "message": "Issued invoice not found for customer"}
             ), 404
-        paid = connection.execute(
+
+        # Check posted canonical balance plus any not-yet-posted receipt allocations.
+        canon_outstanding = connection.execute(
             text(
                 """
-                SELECT COALESCE(SUM(amount), 0)
-                FROM public.payment_allocation
-                WHERE invoice_id = :invoice_id
-                  AND company_id = :company_id
-                  AND reversed_at IS NULL
+                SELECT outstanding_amount
+                FROM public.accounting_effective_receivable_balance
+                WHERE company_id = :company_id AND invoice_id = :invoice_id
+                """
+            ),
+            {"company_id": context.company_id, "invoice_id": invoice_id},
+        ).scalar_one_or_none()
+        base_outstanding = (
+            Decimal(str(canon_outstanding))
+            if canon_outstanding is not None
+            else Decimal(str(invoice["grand_total"] or 0))
+        )
+        pending_allocated = connection.execute(
+            text(
+                """
+                SELECT COALESCE(SUM(pa.amount), 0)
+                FROM public.payment_allocation pa
+                JOIN public.payment_receipt pr
+                  ON pr.company_id = pa.company_id
+                 AND pr.payment_receipt_id = pa.payment_receipt_id
+                LEFT JOIN public.accounting_source_queue q
+                  ON q.company_id = pr.company_id
+                 AND q.source_type = 'PAYMENT_RECEIPT'
+                 AND q.source_id = pr.payment_receipt_id
+                LEFT JOIN public.journal_entry j
+                  ON j.company_id = q.company_id AND j.journal_id = q.journal_id
+                WHERE pa.invoice_id = :invoice_id
+                  AND pa.company_id = :company_id
+                  AND pa.reversed_at IS NULL
+                  AND (j.status IS NULL OR j.status <> 'POSTED')
                 """
             ),
             {"invoice_id": invoice_id, "company_id": context.company_id},
         ).scalar_one()
-        outstanding = Decimal(str(invoice["grand_total"] or 0)) - Decimal(str(paid))
+        outstanding = base_outstanding - Decimal(str(pending_allocated))
         if allocation_amount > outstanding:
-            return (
-                jsonify(
-                    error={
-                        "code": "OVER_ALLOCATION",
-                        "message": "Allocation exceeds invoice outstanding",
-                    }
-                ),
-                409,
-            )
+            return jsonify(
+                error={
+                    "code": "OVER_ALLOCATION",
+                    "message": "Allocation exceeds invoice outstanding",
+                }
+            ), 409
         connection.execute(
             text(
                 """
@@ -391,12 +500,92 @@ def create_payment():
             },
         )
     accounting_status = post_customer_payment(connection, context.company_id, receipt_id)
+    unapplied_advance = amount - allocated_total
     return jsonify(
         {
             "payment_receipt_id": str(receipt_id),
-            "amount": str(round_up(amount)),
-            "allocated": str(round_up(allocated_total)),
+            "status": "RECORDED",
+            "amount": str(amount),
+            "allocated": str(allocated_total),
+            "unapplied_advance": str(unapplied_advance),
             "accounting_status": accounting_status,
+        }
+    ), 201
+
+
+@core_bp.post("/payments/<uuid:receipt_id>/request-reversal")
+@require_internal_company(permission=("billing", "approve"))
+def request_payment_reversal(receipt_id):
+    context = get_security_context()
+    connection = get_db_connection()
+    allowed = connection.execute(
+        text("SELECT public.accounting_has_capability(:company, 'REVERSE')"),
+        {"company": context.company_id},
+    ).scalar_one()
+    if not allowed:
+        return jsonify(
+            error={"code": "FORBIDDEN", "message": "Accounting REVERSE capability required"}
+        ), 403
+    payload = request.get_json(silent=True) or {}
+    try:
+        period_id = UUID(str(payload.get("period_id")))
+        accounting_date = date.fromisoformat(str(payload.get("accounting_date")))
+        reason = str(payload.get("reason") or "").strip()
+        if not reason:
+            raise ValueError("reason required")
+    except (ValueError, TypeError):
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "period_id, accounting_date and reason are required",
+            }
+        ), 400
+    journal_id = connection.execute(
+        text(
+            """
+            SELECT journal_id FROM public.accounting_source_queue
+            WHERE company_id = :company
+              AND source_type = 'PAYMENT_RECEIPT'
+              AND source_id = :receipt_id
+            """
+        ),
+        {"company": context.company_id, "receipt_id": receipt_id},
+    ).scalar_one_or_none()
+    if journal_id is None:
+        return jsonify(
+            error={
+                "code": "JOURNAL_NOT_FOUND",
+                "message": "No canonical journal exists for this payment receipt",
+            }
+        ), 409
+    try:
+        with connection.begin_nested():
+            reversal_id = connection.execute(
+                text(
+                    "SELECT public.request_journal_reversal("
+                    ":company, :journal, :period, :day, :reason)"
+                ),
+                {
+                    "company": context.company_id,
+                    "journal": journal_id,
+                    "period": period_id,
+                    "day": accounting_date,
+                    "reason": reason,
+                },
+            ).scalar_one()
+    except DBAPIError:
+        return jsonify(
+            error={
+                "code": "REVERSAL_BLOCKED",
+                "message": "Payment journal must be posted and not already reversed",
+            }
+        ), 409
+    return jsonify(
+        {
+            "payment_receipt_id": str(receipt_id),
+            "original_journal_id": str(journal_id),
+            "reversal_journal_id": str(reversal_id),
+            "status": "DRAFT",
         }
     ), 201
 
@@ -422,33 +611,69 @@ def customer_outstanding(customer_account_id):
     rows = connection.execute(
         text(
             """
-            SELECT i.invoice_id, i.invoice_number, i.issue_date, i.grand_total,
-                   COALESCE(SUM(pa.amount), 0) AS allocated
+            SELECT i.invoice_id, i.invoice_number, i.issue_date, i.due_date, i.grand_total,
+                   r.allocated_amount AS allocated,
+                   r.adjustment_amount AS note_adjustments,
+                   r.outstanding_amount AS outstanding
             FROM public.sales_invoice i
-            LEFT JOIN public.payment_allocation pa
-              ON pa.invoice_id = i.invoice_id
-             AND pa.company_id = i.company_id
-             AND pa.reversed_at IS NULL
+            JOIN public.accounting_effective_receivable_balance r
+              ON r.company_id = i.company_id AND r.invoice_id = i.invoice_id
             WHERE i.company_id = :company_id
               AND i.customer_account_id = :account_id
               AND i.status = 'ISSUED'
-            GROUP BY i.invoice_id, i.invoice_number, i.issue_date, i.grand_total
-            HAVING i.grand_total > COALESCE(SUM(pa.amount), 0)
-            ORDER BY i.issue_date, i.invoice_number
+              AND r.outstanding_amount <> 0
+            ORDER BY i.due_date NULLS LAST, i.issue_date, i.invoice_number
             """
         ),
         {"company_id": context.company_id, "account_id": customer_account_id},
     ).mappings()
     invoices = []
-    total = Decimal("0")
+    total = Decimal("0.00")
     for row in rows:
-        outstanding = Decimal(str(row["grand_total"] or 0)) - Decimal(str(row["allocated"] or 0))
+        outstanding = Decimal(str(row["outstanding"] or 0))
         total += outstanding
-        invoices.append(_row({**row, "outstanding": outstanding}))
+        invoices.append(_row(row))
+    pending_invoice_count = connection.execute(
+        text(
+            """
+            SELECT COUNT(*)
+            FROM public.sales_invoice i
+            LEFT JOIN public.accounting_effective_receivable_balance r
+              ON r.company_id = i.company_id AND r.invoice_id = i.invoice_id
+            WHERE i.company_id = :company_id
+              AND i.customer_account_id = :account_id
+              AND i.status = 'ISSUED'
+              AND r.receivable_id IS NULL
+            """
+        ),
+        {"company_id": context.company_id, "account_id": customer_account_id},
+    ).scalar_one()
+    unapplied_advance = connection.execute(
+        text(
+            """
+            SELECT COALESCE(SUM(pr.amount - COALESCE(pa.allocated, 0)), 0)
+            FROM public.payment_receipt pr
+            LEFT JOIN (
+              SELECT company_id, payment_receipt_id, SUM(amount) AS allocated
+              FROM public.payment_allocation
+              WHERE company_id = :company_id AND reversed_at IS NULL
+              GROUP BY company_id, payment_receipt_id
+            ) pa ON pa.company_id = pr.company_id
+                AND pa.payment_receipt_id = pr.payment_receipt_id
+            WHERE pr.company_id = :company_id
+              AND pr.customer_account_id = :account_id
+              AND pr.status = 'POSTED'
+            """
+        ),
+        {"company_id": context.company_id, "account_id": customer_account_id},
+    ).scalar_one()
     return jsonify(
         {
             "customer_account_id": str(customer_account_id),
-            "outstanding": str(round_up(total)),
+            "outstanding": str(total),
+            "unapplied_advance_total": str(Decimal(str(unapplied_advance))),
+            "pending_invoice_count": int(pending_invoice_count),
+            "source_of_truth": "CANONICAL_POSTED_LEDGERS",
             "invoices": invoices,
         }
     )
@@ -1571,59 +1796,149 @@ def approve_customer_return(return_id):
     )
 
 
+@core_bp.get("/credit-debit-notes")
+@require_internal_company(permission=("billing", "read"))
+def list_credit_debit_notes():
+    context = get_security_context()
+    connection = get_db_connection()
+    rows = connection.execute(
+        text(
+            """
+            SELECT
+              n.note_id, n.invoice_id, si.invoice_number, n.customer_account_id,
+              n.note_type, n.note_number, n.note_date, n.reason,
+              n.taxable_value, n.cgst_amount, n.sgst_amount, n.igst_amount,
+              n.tax_total, n.rounding_adjustment, n.amount,
+              n.status, n.created_by, n.approved_by, n.approved_at,
+              n.journal_id, j.status AS journal_status
+            FROM public.credit_debit_note n
+            JOIN public.sales_invoice si
+              ON si.company_id = n.company_id AND si.invoice_id = n.invoice_id
+            LEFT JOIN public.journal_entry j
+              ON j.company_id = n.company_id AND j.journal_id = n.journal_id
+            WHERE n.company_id = :company_id
+            ORDER BY n.note_date DESC, n.note_id DESC
+            LIMIT 200
+            """
+        ),
+        {"company_id": context.company_id},
+    ).mappings()
+    return jsonify([_row(row) for row in rows])
+
+
 @core_bp.post("/credit-debit-notes")
 @require_internal_company(permission=("billing", "write"))
 def create_credit_debit_note():
     payload = request.get_json(silent=True) or {}
     invoice_id = payload.get("invoice_id")
     note_type = str(payload.get("note_type", "")).upper()
-    amount = Decimal(str(payload.get("amount", "0")))
     reason = str(payload.get("reason", "")).strip()
-    if not invoice_id or note_type not in {"CREDIT", "DEBIT"} or amount <= 0 or not reason:
+    if not invoice_id or note_type not in {"CREDIT", "DEBIT"} or not reason:
         return jsonify(
             error={
                 "code": "VALIDATION_ERROR",
-                "message": "invoice_id, CREDIT/DEBIT type, positive amount and reason are required",
+                "message": "invoice_id, CREDIT/DEBIT note_type and reason are required",
             }
         ), 400
+    try:
+        note_date = (
+            date.fromisoformat(str(payload["note_date"]))
+            if payload.get("note_date")
+            else date.today()
+        )
+        raw_amount = (
+            parse_money(payload["amount"], field="amount")
+            if payload.get("amount") is not None
+            else None
+        )
+        has_breakdown = payload.get("taxable_value") is not None
+        if has_breakdown:
+            taxable_value = parse_money(payload.get("taxable_value"), field="taxable_value")
+            cgst_amount = parse_money(payload.get("cgst_amount", "0"), field="cgst_amount")
+            sgst_amount = parse_money(payload.get("sgst_amount", "0"), field="sgst_amount")
+            igst_amount = parse_money(payload.get("igst_amount", "0"), field="igst_amount")
+            rounding_adjustment = parse_money(
+                payload.get("rounding_adjustment", "0"),
+                field="rounding_adjustment",
+                allow_negative=True,
+            )
+            tax_total, amount = validate_note_amounts(
+                taxable_value=taxable_value,
+                cgst_amount=cgst_amount,
+                sgst_amount=sgst_amount,
+                igst_amount=igst_amount,
+                rounding_adjustment=rounding_adjustment,
+                amount=raw_amount,
+            )
+        else:
+            if raw_amount is None or raw_amount <= 0:
+                raise ValueError("Positive amount or verified taxable_value breakdown required.")
+            taxable_value = None
+            cgst_amount = Decimal("0.00")
+            sgst_amount = Decimal("0.00")
+            igst_amount = Decimal("0.00")
+            tax_total = Decimal("0.00")
+            rounding_adjustment = Decimal("0.00")
+            amount = raw_amount
+    except (ValueError, TypeError) as exc:
+        return jsonify(error={"code": "VALIDATION_ERROR", "message": str(exc)}), 400
+
     connection = get_db_connection()
     context = get_security_context()
-    invoice = connection.execute(
-        text(
-            """
-            SELECT invoice_id
-            FROM public.sales_invoice
-            WHERE invoice_id = :invoice_id
-              AND company_id = :company_id
-              AND status = 'ISSUED'
-            """
-        ),
-        {"invoice_id": invoice_id, "company_id": context.company_id},
-    ).scalar_one_or_none()
+    invoice = (
+        connection.execute(
+            text(
+                """
+                SELECT invoice_id, customer_account_id
+                FROM public.sales_invoice
+                WHERE invoice_id = :invoice_id
+                  AND company_id = :company_id
+                  AND status = 'ISSUED'
+                """
+            ),
+            {"invoice_id": invoice_id, "company_id": context.company_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
     if invoice is None:
         return jsonify(error={"code": "NOT_FOUND", "message": "Issued invoice not found"}), 404
 
     note_id = uuid4()
-    note_number = f"{note_type}-{uuid4().hex[:10].upper()}"
+    note_number = str(payload.get("note_number") or "").strip() or (
+        f"{note_type}-{uuid4().hex[:10].upper()}"
+    )
     connection.execute(
         text(
             """
             INSERT INTO public.credit_debit_note
-              (note_id, company_id, invoice_id, note_type, note_number,
-               reason, amount, status)
+              (note_id, company_id, invoice_id, customer_account_id, note_type,
+               note_number, note_date, reason, taxable_value, cgst_amount, sgst_amount,
+               igst_amount, tax_total, rounding_adjustment, amount, status, created_by)
             VALUES
-              (:note_id, :company_id, :invoice_id, :note_type, :note_number,
-               :reason, :amount, 'PENDING_APPROVAL')
+              (:note_id, :company_id, :invoice_id, :customer_account_id, :note_type,
+               :note_number, :note_date, :reason, :taxable_value, :cgst_amount, :sgst_amount,
+               :igst_amount, :tax_total, :rounding_adjustment, :amount,
+               'PENDING_APPROVAL', :created_by)
             """
         ),
         {
             "note_id": note_id,
             "company_id": context.company_id,
             "invoice_id": invoice_id,
+            "customer_account_id": invoice["customer_account_id"],
             "note_type": note_type,
             "note_number": note_number,
+            "note_date": note_date,
             "reason": reason,
-            "amount": round_up(amount),
+            "taxable_value": taxable_value,
+            "cgst_amount": cgst_amount,
+            "sgst_amount": sgst_amount,
+            "igst_amount": igst_amount,
+            "tax_total": tax_total,
+            "rounding_adjustment": rounding_adjustment,
+            "amount": amount,
+            "created_by": context.user_id,
         },
     )
     return jsonify(
@@ -1631,6 +1946,14 @@ def create_credit_debit_note():
             "note_id": str(note_id),
             "note_number": note_number,
             "note_type": note_type,
+            "note_date": note_date.isoformat(),
+            "taxable_value": str(taxable_value) if taxable_value is not None else None,
+            "cgst_amount": str(cgst_amount),
+            "sgst_amount": str(sgst_amount),
+            "igst_amount": str(igst_amount),
+            "tax_total": str(tax_total),
+            "rounding_adjustment": str(rounding_adjustment),
+            "amount": str(amount),
             "status": "PENDING_APPROVAL",
         }
     ), 201
@@ -1645,11 +1968,12 @@ def approve_credit_debit_note(note_id):
         connection.execute(
             text(
                 """
-            SELECT note_id, status
-            FROM public.credit_debit_note
-            WHERE note_id = :note_id
-              AND company_id = :company_id
-            """
+                SELECT note_id, status, created_by
+                FROM public.credit_debit_note
+                WHERE note_id = :note_id
+                  AND company_id = :company_id
+                FOR UPDATE
+                """
             ),
             {"note_id": note_id, "company_id": context.company_id},
         )
@@ -1658,15 +1982,26 @@ def approve_credit_debit_note(note_id):
     )
     if note is None:
         return jsonify(error={"code": "NOT_FOUND", "message": "Credit/debit note not found"}), 404
-    if note["status"] == "APPROVED":
+    if note["status"] in {"APPROVED", "POSTED"}:
         return jsonify(
             error={"code": "ALREADY_APPROVED", "message": "Note is already approved"}
         ), 409
+    if note["status"] not in {"DRAFT", "PENDING_APPROVAL"}:
+        return jsonify(
+            error={"code": "INVALID_STATUS", "message": "Note cannot be approved in this state"}
+        ), 409
+    if note["created_by"] is not None and str(note["created_by"]) == str(context.user_id):
+        return jsonify(
+            error={
+                "code": "MAKER_CHECKER_REQUIRED",
+                "message": "An independent approver is required for credit/debit notes",
+            }
+        ), 403
     connection.execute(
         text(
             """
             UPDATE public.credit_debit_note
-            SET status = 'APPROVED', approved_by = :approved_by
+            SET status = 'APPROVED', approved_by = :approved_by, approved_at = now()
             WHERE note_id = :note_id
               AND company_id = :company_id
             """
@@ -1685,3 +2020,80 @@ def approve_credit_debit_note(note_id):
             "accounting_status": accounting_status,
         }
     )
+
+
+@core_bp.post("/credit-debit-notes/<uuid:note_id>/request-reversal")
+@require_internal_company(permission=("billing", "approve"))
+def request_note_reversal(note_id):
+    context = get_security_context()
+    connection = get_db_connection()
+    allowed = connection.execute(
+        text("SELECT public.accounting_has_capability(:company, 'REVERSE')"),
+        {"company": context.company_id},
+    ).scalar_one()
+    if not allowed:
+        return jsonify(
+            error={"code": "FORBIDDEN", "message": "Accounting REVERSE capability required"}
+        ), 403
+    payload = request.get_json(silent=True) or {}
+    try:
+        period_id = UUID(str(payload.get("period_id")))
+        accounting_date = date.fromisoformat(str(payload.get("accounting_date")))
+        reason = str(payload.get("reason") or "").strip()
+        if not reason:
+            raise ValueError("reason required")
+    except (ValueError, TypeError):
+        return jsonify(
+            error={
+                "code": "VALIDATION_ERROR",
+                "message": "period_id, accounting_date and reason are required",
+            }
+        ), 400
+    journal_id = connection.execute(
+        text(
+            """
+            SELECT journal_id FROM public.accounting_source_queue
+            WHERE company_id = :company
+              AND source_type = 'CREDIT_DEBIT_NOTE'
+              AND source_id = :note_id
+            """
+        ),
+        {"company": context.company_id, "note_id": note_id},
+    ).scalar_one_or_none()
+    if journal_id is None:
+        return jsonify(
+            error={
+                "code": "JOURNAL_NOT_FOUND",
+                "message": "No canonical journal exists for this note",
+            }
+        ), 409
+    try:
+        with connection.begin_nested():
+            reversal_id = connection.execute(
+                text(
+                    "SELECT public.request_journal_reversal("
+                    ":company, :journal, :period, :day, :reason)"
+                ),
+                {
+                    "company": context.company_id,
+                    "journal": journal_id,
+                    "period": period_id,
+                    "day": accounting_date,
+                    "reason": reason,
+                },
+            ).scalar_one()
+    except DBAPIError:
+        return jsonify(
+            error={
+                "code": "REVERSAL_BLOCKED",
+                "message": "Note journal must be posted and not already reversed",
+            }
+        ), 409
+    return jsonify(
+        {
+            "note_id": str(note_id),
+            "original_journal_id": str(journal_id),
+            "reversal_journal_id": str(reversal_id),
+            "status": "DRAFT",
+        }
+    ), 201

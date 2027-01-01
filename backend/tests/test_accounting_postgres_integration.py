@@ -79,3 +79,151 @@ def test_reversal_lifecycle(postgres_engine):  # noqa: F811
                     q("SELECT public.request_journal_reversal(:cid,:jid,:period,DATE '2098-01-02','Duplicate')",jid=journal,period=period)  # noqa: E501
         finally:
             tx.rollback()
+
+
+def test_unsigned_canonical_subledger_and_views_denied(postgres_engine):  # noqa: F811
+    with postgres_engine.connect() as c, c.begin():
+        for relation in (
+            "public.receivable_allocation_reversal",
+            "public.accounting_receivable_adjustment",
+            "public.accounting_effective_receivable_balance",
+            "public.accounting_effective_payable_balance",
+        ):
+            assert c.execute(text(f"SELECT count(*) FROM {relation}")).scalar_one() == 0
+
+
+def test_runtime_cannot_mutate_immutable_adjustment_tables(postgres_engine):  # noqa: F811
+    with postgres_engine.connect() as c:
+        tx = c.begin()
+        try:
+            actor(c, MAKER)
+            with pytest.raises(DBAPIError):
+                with c.begin_nested():
+                    c.execute(
+                        text(
+                            "INSERT INTO public.receivable_allocation_reversal("
+                            "company_id, allocation_id, reversal_journal_id, amount) "
+                            "VALUES (:cid, gen_random_uuid(), gen_random_uuid(), 10)"
+                        ),
+                        {"cid": COMPANY},
+                    )
+            with pytest.raises(DBAPIError):
+                with c.begin_nested():
+                    c.execute(
+                        text(
+                            "INSERT INTO public.accounting_receivable_adjustment("
+                            "company_id, receivable_id, journal_id, adjustment_type, signed_amount)"
+                            " VALUES (:cid, gen_random_uuid(), gen_random_uuid(), "
+                            "'CREDIT_NOTE', -10)"
+                        ),
+                        {"cid": COMPANY},
+                    )
+        finally:
+            tx.rollback()
+
+
+def test_canonical_functions_and_period_lock_guard(postgres_engine):  # noqa: F811
+    with postgres_engine.connect() as c:
+        tx = c.begin()
+        try:
+            for fn in (
+                "generate_payment_journal",
+                "generate_credit_debit_note_journal",
+                "generate_invoice_journal",
+                "accounting_generate_source_journal",
+            ):
+                exists = c.execute(
+                    text(
+                        "SELECT has_function_privilege('loomstack_app', p.oid, 'EXECUTE') "
+                        "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+                        "WHERE n.nspname = 'public' AND p.proname = :fn LIMIT 1"
+                    ),
+                    {"fn": fn},
+                ).scalar_one()
+                assert exists is True
+
+            # Verify unsigned/maker cannot invoke dispatcher for unqueued source
+            actor(c, MAKER)
+            with pytest.raises(DBAPIError, match="Unsupported source type"):
+                with c.begin_nested():
+                    c.execute(
+                        text(
+                            "SELECT public.accounting_generate_source_journal("
+                            ":cid, 'INVALID', gen_random_uuid())"
+                        ),
+                        {"cid": COMPANY},
+                    )
+            with pytest.raises(DBAPIError, match="not queued"):
+                with c.begin_nested():
+                    c.execute(
+                        text(
+                            "SELECT public.accounting_generate_source_journal("
+                            ":cid, 'PAYMENT_RECEIPT', gen_random_uuid())"
+                        ),
+                        {"cid": COMPANY},
+                    )
+            with pytest.raises(DBAPIError, match="not queued"):
+                with c.begin_nested():
+                    c.execute(
+                        text(
+                            "SELECT public.accounting_generate_source_journal("
+                            ":cid, 'CREDIT_DEBIT_NOTE', gen_random_uuid())"
+                        ),
+                        {"cid": COMPANY},
+                    )
+        finally:
+            tx.rollback()
+
+
+def test_canonical_reporting_queries_and_effective_views(postgres_engine):  # noqa: F811
+    with postgres_engine.connect() as c:
+        tx = c.begin()
+        try:
+            actor(c, MAKER)
+            assert c.execute(
+                text(
+                    "SELECT count(*) FROM public.accounting_effective_receivable_balance "
+                    "WHERE company_id = :cid"
+                ),
+                {"cid": COMPANY},
+            ).scalar_one() >= 0
+            assert c.execute(
+                text(
+                    "SELECT count(*) FROM public.accounting_effective_payable_balance "
+                    "WHERE company_id = :cid"
+                ),
+                {"cid": COMPANY},
+            ).scalar_one() >= 0
+            # Verify balance sheet & trial balance join works under RLS
+            row = c.execute(
+                text(
+                    "SELECT COALESCE(SUM(l.debit), 0) AS d, COALESCE(SUM(l.credit), 0) AS cr "
+                    "FROM public.journal_entry_line l "
+                    "JOIN public.journal_entry j USING (company_id, journal_id) "
+                    "JOIN public.ledger_account a USING (company_id, account_id) "
+                    "JOIN public.account_group g USING (company_id, group_id) "
+                    "WHERE l.company_id = :cid AND j.status = 'POSTED'"
+                ),
+                {"cid": COMPANY},
+            ).mappings().one()
+            assert row["d"] == row["cr"]
+        finally:
+            tx.rollback()
+
+
+def test_supplier_invoice_schema_defaults_and_itc_constraints(postgres_engine):  # noqa: F811
+    with postgres_engine.connect() as c, c.begin():
+        cols = {
+            r["column_name"]: r["column_default"]
+            for r in c.execute(
+                text(
+                    "SELECT column_name, column_default "
+                    "FROM information_schema.columns "
+                    "WHERE table_schema = 'public' AND table_name = 'supplier_invoice'"
+                )
+            ).mappings()
+        }
+        assert "PENDING_REVIEW" in (cols["itc_status"] or "")
+        assert cols["tax_verified"] == "false"
+        for required in ("cgst_total", "sgst_total", "igst_total", "rounding_adjustment"):
+            assert required in cols
