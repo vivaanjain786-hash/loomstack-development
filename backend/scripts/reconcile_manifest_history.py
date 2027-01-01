@@ -67,7 +67,9 @@ def _extract_expected_objects(sql: str) -> dict[str, list[str]]:
 
 def reconcile(connection, entries, *, record_verified: bool = False) -> dict:
     if record_verified:
-        raise RuntimeError("Automatic history recording is disabled: object evidence is insufficient.")
+        raise RuntimeError(
+            "Automatic history recording is disabled: object evidence is insufficient."
+        )
     ledger = mr.read_ledger(connection)
     live_tables = set(
         connection.execute(
