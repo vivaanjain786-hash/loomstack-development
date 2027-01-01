@@ -148,7 +148,17 @@ class _MobileAccountingHubPageState extends State<MobileAccountingHubPage> {
                       color: const Color(0xFFFEE2E2),
                       child: Padding(
                         padding: const EdgeInsets.all(12),
-                        child: Text(_error!, style: const TextStyle(color: Color(0xFF991B1B))),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(_error!, style: const TextStyle(color: Color(0xFF991B1B))),
+                            ),
+                            TextButton(
+                              onPressed: _load,
+                              child: const Text('Retry'),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   if (_notice != null)
@@ -179,15 +189,25 @@ class _MobileAccountingHubPageState extends State<MobileAccountingHubPage> {
     );
   }
 
-  Widget _kpiCard(String label, String value) => SizedBox(
-        width: 165,
+  Widget _kpiCard(String label, String value, {double? width}) => SizedBox(
+        width: width ?? 156,
         child: Card(
+          elevation: 0,
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: Color(0xFFE2E8F0)),
+          ),
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(value, style: Theme.of(context).textTheme.titleLarge),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(value, style: Theme.of(context).textTheme.titleLarge),
+                ),
                 const SizedBox(height: 4),
                 Text(label, style: Theme.of(context).textTheme.bodySmall),
               ],

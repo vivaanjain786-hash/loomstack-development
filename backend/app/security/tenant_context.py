@@ -17,7 +17,7 @@ from app.security.signed_context import sign_transaction_context
 @dataclass(frozen=True)
 class SecurityContext:
     user_id: UUID
-    company_id: UUID
+    company_id: UUID | None = None
     tenant_id: UUID | None = None
     customer_account_id: UUID | None = None
     principal_type: str = "internal"
@@ -34,6 +34,11 @@ def register_security(app: Flask) -> None:
             "health.live",
             "health.ready",
             "auth.login",
+            "auth.register_customer",
+            "auth.activate_account",
+            "auth.forgot_password",
+            "auth.reset_password",
+            "auth.provider_status",
             "integrations.whatsapp_webhook",
             "integrations.gmail_webhook",
             "catalogue.public_home",
@@ -115,7 +120,7 @@ def _requested_id(name: str) -> UUID:
 
 def _validate_active_user(connection: Connection, user_id: UUID) -> None:
     status = connection.execute(
-        text("SELECT status FROM public.app_user WHERE user_id = :user_id"),
+        text("SELECT status FROM public.loomstack_auth_get_user_state(:user_id)"),
         {"user_id": user_id},
     ).scalar_one_or_none()
     normalized_status = str(status).upper() if status is not None else "MISSING"
@@ -255,30 +260,16 @@ def _enforce_customer_onboarding_complete(
             text(
                 """
                 SELECT
-                  membership.onboarding_status,
-                  membership.mfa_required,
-                  membership.mfa_verified_at,
-                  usr.email_verified_at,
-                  usr.phone_verified_at,
-                  contact.email AS primary_email,
-                  contact.phone AS primary_phone
-                FROM public.customer_portal_membership AS membership
-                JOIN public.app_user AS usr
-                  ON usr.user_id = membership.user_id
-                LEFT JOIN LATERAL (
-                  SELECT c.email, c.phone
-                  FROM public.customer_contact AS c
-                  WHERE c.customer_account_id = membership.customer_account_id
-                    AND c.is_primary = TRUE
-                    AND c.email IS NOT NULL
-                    AND c.phone IS NOT NULL
-                  ORDER BY c.contact_id
-                  LIMIT 1
-                ) AS contact ON TRUE
-                WHERE membership.user_id = :user_id
-                  AND membership.customer_account_id = :customer_account_id
-                  AND membership.status = 'ACTIVE'
-                  AND membership.revoked_at IS NULL
+                  onboarding_status,
+                  mfa_required,
+                  mfa_verified_at,
+                  email_verified_at,
+                  phone_verified_at,
+                  primary_email,
+                  primary_phone
+                FROM public.loomstack_auth_get_customer_onboarding_row(
+                  :user_id, :customer_account_id
+                )
                 """
             ),
             {"user_id": user_id, "customer_account_id": customer_account_id},
@@ -466,6 +457,183 @@ def require_customer_portal[ViewFunction: Callable[..., Any]](
     if view_function is None:
         return decorate
     return decorate(view_function)
+
+
+def _trusted_any_user_id() -> tuple[UUID, str]:
+    custom = current_app.config.get("AUTHENTICATE_REQUEST")
+    if callable(custom):
+        raw = custom()
+        if raw is None:
+            abort(401, description="Authentication is required.")
+        try:
+            identity = parse_authenticated_user(raw, principal_type="internal")
+        except ValueError:
+            abort(401, description="The authenticated identity is invalid.")
+        if identity is None:
+            abort(401, description="Authentication is required.")
+        hint = str(request.headers.get("X-Principal-Type", "internal")).lower()
+        return identity.user_id, hint if hint in {"internal", "customer"} else "internal"
+
+    for ptype, key in (
+        ("internal", "INTERNAL_AUTHENTICATOR"),
+        ("customer", "CUSTOMER_AUTHENTICATOR"),
+    ):
+        authenticator = current_app.config.get(key)
+        if not callable(authenticator):
+            continue
+        raw = authenticator()
+        if raw is not None:
+            try:
+                identity = parse_authenticated_user(raw, principal_type=ptype)
+            except ValueError:
+                abort(401, description="The authenticated identity is invalid.")
+            if identity is not None:
+                return identity.user_id, ptype
+    abort(401, description="Authentication is required.")
+
+
+def require_authenticated_session[ViewFunction: Callable[..., Any]](
+    view_function: ViewFunction | None = None,
+    *,
+    principal_type: str | None = None,
+) -> ViewFunction | Callable[[ViewFunction], ViewFunction]:
+    """Authenticate an active session without requiring a selected company/account."""
+
+    def decorate(function: ViewFunction) -> ViewFunction:
+        @wraps(function)
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
+            if principal_type is None:
+                user_id, resolved_principal = _trusted_any_user_id()
+            else:
+                user_id = _trusted_user_id(principal_type)
+                resolved_principal = principal_type
+
+            engine = current_app.extensions["loomstack_engine"]
+            if engine is None:
+                engine = current_app.extensions["loomstack_engine_factory"]()
+                current_app.extensions["loomstack_engine"] = engine
+
+            connection = engine.connect()
+            transaction = None
+            try:
+                transaction = connection.begin()
+                _set_transaction_setting(connection, "loomstack.user_id", str(user_id))
+                _set_transaction_setting(
+                    connection, "loomstack.principal_type", resolved_principal
+                )
+                _validate_active_user(connection, user_id)
+                g.loomstack_db_connection = connection
+                g.loomstack_security_context = SecurityContext(
+                    user_id=user_id,
+                    company_id=None,
+                    tenant_id=None,
+                    customer_account_id=None,
+                    principal_type=resolved_principal,
+                )
+                response = current_app.make_response(function(*args, **kwargs))
+                if response.is_streamed:
+                    abort(500, description="Protected API routes cannot return streamed responses.")
+                if response.status_code < 400:
+                    transaction.commit()
+                else:
+                    transaction.rollback()
+                return response
+            except Exception:
+                if transaction is not None and transaction.is_active:
+                    transaction.rollback()
+                raise
+            finally:
+                g.pop("loomstack_security_context", None)
+                g.pop("loomstack_db_connection", None)
+                connection.close()
+
+        wrapped._loomstack_security_context = True
+        return cast(ViewFunction, wrapped)
+
+    if view_function is None:
+        return decorate
+    return decorate(view_function)
+
+
+def require_customer_onboarding[ViewFunction: Callable[..., Any]](
+    view_function: ViewFunction,
+) -> ViewFunction:
+    """Authenticate a pre-membership customer session with signed onboarding context.
+
+    Does NOT require an existing customer_portal_membership or customer_account_id,
+    allowing verified customers to claim a staff-issued invitation safely.
+    """
+
+    @wraps(view_function)
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        user_id = _trusted_user_id("customer")
+        engine = current_app.extensions["loomstack_engine"]
+        if engine is None:
+            engine = current_app.extensions["loomstack_engine_factory"]()
+            current_app.extensions["loomstack_engine"] = engine
+
+        connection = engine.connect()
+        transaction = None
+        try:
+            transaction = connection.begin()
+            _set_transaction_setting(connection, "loomstack.user_id", str(user_id))
+            _set_transaction_setting(connection, "loomstack.tenant_id", "")
+            _set_transaction_setting(connection, "loomstack.company_id", "")
+            _set_transaction_setting(connection, "loomstack.customer_account_id", "")
+            _set_transaction_setting(
+                connection, "loomstack.principal_type", "customer_onboarding"
+            )
+            _validate_active_user(connection, user_id)
+
+            signing_key = current_app.config.get("DATABASE_CONTEXT_SIGNING_KEY", "")
+            if signing_key:
+                try:
+                    backend_pid = connection.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                    signed_context = sign_transaction_context(
+                        signing_key,
+                        user_id=str(user_id),
+                        tenant_id=None,
+                        company_id="",
+                        customer_account_id=None,
+                        principal_type="customer_onboarding",
+                        backend_pid=backend_pid,
+                    )
+                except ValueError:
+                    abort(503, description="Database transaction context signing is misconfigured.")
+                _set_transaction_setting(
+                    connection, "loomstack.context_payload", signed_context.payload
+                )
+                _set_transaction_setting(
+                    connection, "loomstack.context_signature", signed_context.signature
+                )
+
+            g.loomstack_db_connection = connection
+            g.loomstack_security_context = SecurityContext(
+                user_id=user_id,
+                company_id=None,
+                tenant_id=None,
+                customer_account_id=None,
+                principal_type="customer_onboarding",
+            )
+            response = current_app.make_response(view_function(*args, **kwargs))
+            if response.is_streamed:
+                abort(500, description="Protected API routes cannot return streamed responses.")
+            if response.status_code < 400:
+                transaction.commit()
+            else:
+                transaction.rollback()
+            return response
+        except Exception:
+            if transaction is not None and transaction.is_active:
+                transaction.rollback()
+            raise
+        finally:
+            g.pop("loomstack_security_context", None)
+            g.pop("loomstack_db_connection", None)
+            connection.close()
+
+    wrapped._loomstack_security_context = True
+    return cast(ViewFunction, wrapped)
 
 
 def require_super_administrator[ViewFunction: Callable[..., Any]](

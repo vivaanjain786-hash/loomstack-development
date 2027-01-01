@@ -604,6 +604,19 @@ def list_customer_contacts(customer_account_id):
     return jsonify([_json_row(row) for row in rows])
 
 
+@master_bp.get("/customers/portal-invitations")
+@require_internal_company(permission=("customers", "read"))
+def list_customer_portal_invitations():
+    """List company portal invitations and onboarding completion (never token hashes)."""
+    connection = get_db_connection()
+    context = get_security_context()
+    rows = connection.execute(
+        text("SELECT * FROM public.loomstack_list_company_invitations(:company_id)"),
+        {"company_id": context.company_id},
+    ).mappings()
+    return jsonify([_json_row(row) for row in rows])
+
+
 @master_bp.post("/customers/<uuid:customer_account_id>/portal-invitations")
 @require_internal_company(permission=("customers", "write"))
 def create_customer_portal_invitation(customer_account_id):
@@ -698,6 +711,11 @@ def create_customer_portal_invitation(customer_account_id):
             "status": "PENDING",
             "expires_at": expires_at.isoformat(),
             "claim_token": raw_token,
+            "delivery_mode": "MANUAL",
+            "message": (
+                "Invitation created. Email/WhatsApp providers are not configured for live "
+                "sending; share this activation code securely with the customer."
+            ),
         }
     ), 201
 

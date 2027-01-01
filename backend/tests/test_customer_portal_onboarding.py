@@ -82,7 +82,7 @@ class _FakeConn:
         self.calls.append((sql, p))
         if "SELECT set_config(" in sql:
             return _FakeResult(scalar="ok")
-        if "SELECT status FROM public.app_user" in sql:
+        if "SELECT status FROM public.app_user" in sql or "loomstack_auth_get_user_state" in sql:
             return _FakeResult(scalar="ACTIVE")
         if "FROM public.user_company_access" in sql:
             return _FakeResult(scalar=1)
@@ -329,8 +329,6 @@ def test_create_and_import_customers_allow_missing_contacts_as_null():
 
 def test_claim_rejects_business_name_pan_or_gstin_without_invitation_token():
     def handler(sql, params):
-        if "FROM public.customer_portal_membership AS membership" in sql:
-            return _FakeResult(rows=[(uuid4(), None)])
         return _FakeResult(rows=[])
 
     _, client, headers, _, _, _ = _make_app(handler, principal="customer")
@@ -351,21 +349,21 @@ def test_claim_rejects_business_name_pan_or_gstin_without_invitation_token():
 
 def test_normal_portal_access_blocked_until_onboarding_and_mfa_complete():
     def handler(sql, params):
+        if "loomstack_auth_get_customer_onboarding_row" in sql:
+            return _FakeResult(
+                rows=[
+                    {
+                        "onboarding_status": "PENDING_MFA",
+                        "mfa_required": True,
+                        "mfa_verified_at": None,
+                        "email_verified_at": "2027-01-01T00:00:00Z",
+                        "phone_verified_at": "2027-01-01T00:00:00Z",
+                        "primary_email": "buyer@acme.in",
+                        "primary_phone": "+919820123456",
+                    }
+                ]
+            )
         if "FROM public.customer_portal_membership AS membership" in sql:
-            if "onboarding_status" in sql:
-                return _FakeResult(
-                    rows=[
-                        {
-                            "onboarding_status": "PENDING_MFA",
-                            "mfa_required": True,
-                            "mfa_verified_at": None,
-                            "email_verified_at": "2027-01-01T00:00:00Z",
-                            "phone_verified_at": "2027-01-01T00:00:00Z",
-                            "primary_email": "buyer@acme.in",
-                            "primary_phone": "+919820123456",
-                        }
-                    ]
-                )
             return _FakeResult(rows=[(uuid4(), None)])
         return _FakeResult(rows=[])
 

@@ -202,6 +202,126 @@ def main(argv: list[str] | None = None) -> int:
             for tbl in REF_READ_TABLES:
                 conn.exec_driver_sql(f"GRANT REFERENCES, SELECT ON public.{tbl} TO {MIGRATOR_ROLE}")
 
+            # Narrow column-scoped write privileges for SECURITY DEFINER auth authority
+            # functions owned by loomstack_migrator (keeps app_user owned by neondb_owner).
+            conn.exec_driver_sql(f"GRANT INSERT ON public.app_user TO {MIGRATOR_ROLE}")
+            conn.exec_driver_sql(
+                "GRANT UPDATE (password_hash, status, phone_e164, email_verified_at, "
+                "phone_verified_at, last_login_at, updated_at) "
+                f"ON public.app_user TO {MIGRATOR_ROLE}"
+            )
+            conn.exec_driver_sql(
+                f"GRANT SELECT, INSERT ON public.audit_event TO {MIGRATOR_ROLE}"
+            )
+            for rbac_tbl in ("user_role", "role", "role_permission", "permission"):
+                conn.exec_driver_sql(f"GRANT SELECT ON public.{rbac_tbl} TO {MIGRATOR_ROLE}")
+
+            # Enforce least-privilege on runtime role: NEVER expose app_user/password_hash
+            # or allow direct mutation of customer_portal_membership from loomstack_app.
+            conn.exec_driver_sql("REVOKE ALL ON public.app_user FROM loomstack_app")
+            conn.exec_driver_sql(
+                "REVOKE ALL ON public.customer_portal_membership FROM loomstack_app"
+            )
+            conn.exec_driver_sql(
+                "GRANT SELECT ON public.customer_portal_membership TO loomstack_app"
+            )
+
+            # Owner-owned signed pre-membership customer onboarding context verifier.
+            # Never grants loomstack_migrator or loomstack_app access to loomstack_private.
+            conn.exec_driver_sql(
+                """
+                CREATE OR REPLACE FUNCTION public.loomstack_onboarding_context_is_valid()
+                RETURNS boolean
+                LANGUAGE plpgsql
+                STABLE
+                SECURITY DEFINER
+                SET search_path = pg_catalog, loomstack_private
+                AS $fn$
+                DECLARE
+                    payload TEXT;
+                    supplied_hex TEXT;
+                    supplied_signature BYTEA;
+                    expected_signature BYTEA;
+                    signing_key BYTEA;
+                    claims JSONB;
+                    issued_at BIGINT;
+                    expires_at BIGINT;
+                    now_epoch BIGINT;
+                    difference INTEGER := 0;
+                    byte_index INTEGER;
+                BEGIN
+                    payload := NULLIF(current_setting('loomstack.context_payload', TRUE), '');
+                    supplied_hex := NULLIF(
+                        current_setting('loomstack.context_signature', TRUE), ''
+                    );
+                    IF payload IS NULL OR supplied_hex IS NULL THEN
+                        RETURN FALSE;
+                    END IF;
+
+                    SELECT key_material INTO signing_key
+                      FROM loomstack_private.context_signing_key
+                     WHERE active
+                     ORDER BY created_at DESC
+                     LIMIT 1;
+                    IF signing_key IS NULL THEN
+                        RETURN FALSE;
+                    END IF;
+
+                    supplied_signature := decode(supplied_hex, 'hex');
+                    expected_signature := public.hmac(
+                        convert_to(payload, 'UTF8'), signing_key, 'sha256'
+                    );
+                    IF octet_length(supplied_signature) <> octet_length(expected_signature) THEN
+                        RETURN FALSE;
+                    END IF;
+                    FOR byte_index IN 0..octet_length(expected_signature) - 1 LOOP
+                        difference := difference | (get_byte(supplied_signature, byte_index)
+                                                    # get_byte(expected_signature, byte_index));
+                    END LOOP;
+                    IF difference <> 0 THEN
+                        RETURN FALSE;
+                    END IF;
+
+                    claims := payload::JSONB;
+                    issued_at := (claims ->> 'issued_at')::BIGINT;
+                    expires_at := (claims ->> 'expires_at')::BIGINT;
+                    now_epoch := floor(extract(epoch FROM statement_timestamp()))::BIGINT;
+                    IF claims ->> 'v' <> '1'
+                       OR claims ->> 'backend_pid' <> pg_backend_pid()::TEXT
+                       OR issued_at > now_epoch + 5
+                       OR expires_at <= now_epoch
+                       OR expires_at <= issued_at
+                       OR expires_at - issued_at > 120
+                       OR NULLIF(claims ->> 'nonce', '') IS NULL THEN
+                        RETURN FALSE;
+                    END IF;
+
+                    RETURN claims ->> 'principal_type' = 'customer_onboarding'
+                       AND current_setting('loomstack.principal_type', TRUE) = 'customer_onboarding'
+                       AND claims ->> 'user_id'
+                           IS NOT DISTINCT FROM NULLIF(
+                               current_setting('loomstack.user_id', TRUE), ''
+                           )
+                       AND COALESCE(claims ->> 'company_id', '') = ''
+                       AND COALESCE(claims ->> 'customer_account_id', '') = ''
+                       AND COALESCE(current_setting('loomstack.company_id', TRUE), '') = ''
+                       AND COALESCE(
+                           current_setting('loomstack.customer_account_id', TRUE), ''
+                       ) = '';
+                EXCEPTION WHEN OTHERS THEN
+                    RETURN FALSE;
+                END;
+                $fn$;
+                """
+            )
+            conn.exec_driver_sql(
+                "REVOKE ALL ON FUNCTION public.loomstack_onboarding_context_is_valid() FROM PUBLIC"
+            )
+            conn.exec_driver_sql(
+                "GRANT EXECUTE ON FUNCTION public.loomstack_onboarding_context_is_valid() "
+                f"TO loomstack_app, {MIGRATOR_ROLE}"
+            )
+
             # PostgreSQL 16+/18 requires SET OPTION on target role to transfer ownership.
             conn.exec_driver_sql(f"GRANT {MIGRATOR_ROLE} TO neondb_owner WITH SET TRUE")
             for tbl in OWNED_TARGET_TABLES:
@@ -214,6 +334,67 @@ def main(argv: list[str] | None = None) -> int:
                 conn.exec_driver_sql(
                     f"CREATE POLICY migrator_select ON public.{tbl} "
                     f"FOR SELECT TO {MIGRATOR_ROLE} USING (true)"
+                )
+
+            # Narrow migrator write policies for auth authority functions & audit events.
+            conn.exec_driver_sql("DROP POLICY IF EXISTS migrator_insert ON public.app_user")
+            conn.exec_driver_sql(
+                f"CREATE POLICY migrator_insert ON public.app_user "
+                f"FOR INSERT TO {MIGRATOR_ROLE} WITH CHECK (true)"
+            )
+            conn.exec_driver_sql("DROP POLICY IF EXISTS migrator_update ON public.app_user")
+            conn.exec_driver_sql(
+                f"CREATE POLICY migrator_update ON public.app_user "
+                f"FOR UPDATE TO {MIGRATOR_ROLE} USING (true) WITH CHECK (true)"
+            )
+            conn.exec_driver_sql("DROP POLICY IF EXISTS migrator_select ON public.audit_event")
+            conn.exec_driver_sql(
+                f"CREATE POLICY migrator_select ON public.audit_event "
+                f"FOR SELECT TO {MIGRATOR_ROLE} USING (true)"
+            )
+            conn.exec_driver_sql("DROP POLICY IF EXISTS migrator_insert ON public.audit_event")
+            conn.exec_driver_sql(
+                f"CREATE POLICY migrator_insert ON public.audit_event "
+                f"FOR INSERT TO {MIGRATOR_ROLE} WITH CHECK (true)"
+            )
+            for rbac_tbl in ("user_role", "role", "role_permission", "permission"):
+                conn.exec_driver_sql(
+                    f"DROP POLICY IF EXISTS migrator_select ON public.{rbac_tbl}"
+                )
+                conn.exec_driver_sql(
+                    f"CREATE POLICY migrator_select ON public.{rbac_tbl} "
+                    f"FOR SELECT TO {MIGRATOR_ROLE} USING (true)"
+                )
+
+            # Read-only RBAC RLS policies for loomstack_app under valid signed internal context.
+            conn.exec_driver_sql(
+                "DROP POLICY IF EXISTS user_role_self_read ON public.user_role"
+            )
+            conn.exec_driver_sql(
+                """
+                CREATE POLICY user_role_self_read ON public.user_role
+                FOR SELECT TO loomstack_app
+                USING (
+                  public.loomstack_context_is_valid()
+                  AND current_setting('loomstack.principal_type', true) = 'internal'
+                  AND user_id = nullif(current_setting('loomstack.user_id', true), '')::uuid
+                  AND revoked_at IS NULL
+                )
+                """
+            )
+            for ref_tbl in ("role", "role_permission", "permission"):
+                conn.exec_driver_sql(
+                    f"DROP POLICY IF EXISTS {ref_tbl}_internal_read ON public.{ref_tbl}"
+                )
+                conn.exec_driver_sql(
+                    f"""
+                    CREATE POLICY {ref_tbl}_internal_read ON public.{ref_tbl}
+                    FOR SELECT TO loomstack_app
+                    USING (
+                      public.loomstack_context_is_valid()
+                      AND current_setting('loomstack.principal_type', true) = 'internal'
+                    )
+                    """
                 )
 
             # Append-only RLS policies on schema_migrations (SELECT + INSERT only).

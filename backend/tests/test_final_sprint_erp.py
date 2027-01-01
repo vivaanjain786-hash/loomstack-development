@@ -183,7 +183,7 @@ def test_extended_endpoints_executive_summary_and_tally_template():
             s = " ".join(str(stmt).split())
             if "set_config" in s:
                 return _Res("ok")
-            if "FROM public.app_user" in s:
+            if "FROM public.app_user" in s or "loomstack_auth_get_user_state" in s:
                 return _Res("ACTIVE")
             if "FROM public.user_company_access" in s:
                 return _Res(1)

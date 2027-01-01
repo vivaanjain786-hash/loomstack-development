@@ -93,7 +93,7 @@ class FakeConnection:
         self.statements.append((sql, params))
         if "SELECT pg_backend_pid()" in sql:
             return FakeResult(4242)
-        if "SELECT status FROM public.app_user" in sql:
+        if "SELECT status FROM public.app_user" in sql or "loomstack_auth_get_user_state" in sql:
             self.user_context_at_validation = self.local_context.copy()
             return FakeResult(self.user_status)
         if "FROM public.user_company_access AS access" in sql:
@@ -106,6 +106,18 @@ class FakeConnection:
             return FakeResult(1 if authorized else None)
         if "FROM public.user_role AS user_role" in sql:
             return FakeResult(1 if self.permission_authorized else None)
+        if "loomstack_auth_get_customer_onboarding_row" in sql:
+            return FakeResult(
+                {
+                    "onboarding_status": "COMPLETE",
+                    "mfa_required": True,
+                    "mfa_verified_at": "2027-01-01T00:00:00+00:00",
+                    "email_verified_at": "2027-01-01T00:00:00+00:00",
+                    "phone_verified_at": "2027-01-01T00:00:00+00:00",
+                    "primary_email": "buyer@textilehouse.in",
+                    "primary_phone": "+919820123456",
+                }
+            )
         if "FROM public.customer_portal_membership AS membership" in sql:
             if "onboarding_status" in sql:
                 return FakeResult(

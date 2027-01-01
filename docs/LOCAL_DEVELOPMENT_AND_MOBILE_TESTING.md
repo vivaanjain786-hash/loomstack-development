@@ -14,12 +14,29 @@
 - Configure `backend/.env` and `web/.env.local` locally (never commit secrets).
 
 ## 1. Start Flask Backend (LAN-accessible)
+```cmd
+cd /d D:\LoomStack\loomstack-sha256\backend
+.venv\Scripts\python.exe -m flask --app wsgi:app run --host 0.0.0.0 --port 5000
+```
+Or in PowerShell:
 ```powershell
 .\scripts\start-dev-backend.ps1
 ```
 Health check:
 ```powershell
-curl http://localhost:5000/api/v1/health/live
+curl http://192.168.137.1:5000/api/v1/health/live
+```
+
+## 1b. Activate an Explicitly Selected Validation Staff Account
+Passwords are never defaulted or echoed (prompted via hidden input):
+```cmd
+cd /d D:\LoomStack\loomstack-sha256
+backend\.venv\Scripts\python.exe backend\scripts\activate_staff_user.py --list
+backend\.venv\Scripts\python.exe backend\scripts\activate_staff_user.py --user-id <USER_UUID>
+```
+To issue a single-use expiring activation token instead of typing a password now:
+```cmd
+backend\.venv\Scripts\python.exe backend\scripts\activate_staff_user.py --user-id <USER_UUID> --issue-token
 ```
 
 ## 2. Start Next.js Management Dashboard

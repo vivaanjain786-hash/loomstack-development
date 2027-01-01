@@ -53,6 +53,23 @@ class Config:
     GMAIL_WEBHOOK_SECRET = os.getenv("GMAIL_WEBHOOK_SECRET", "")
     OUTBOX_MAX_ATTEMPTS = int(os.getenv("OUTBOX_MAX_ATTEMPTS", "8"))
     OUTBOX_RETRY_BASE_SECONDS = int(os.getenv("OUTBOX_RETRY_BASE_SECONDS", "30"))
+    SESSION_TTL_SECONDS = int(os.getenv("SESSION_TTL_SECONDS", "28800"))
+    ACTIVATION_TOKEN_TTL_SECONDS = int(os.getenv("ACTIVATION_TOKEN_TTL_SECONDS", "86400"))
+    PASSWORD_RESET_TOKEN_TTL_SECONDS = int(os.getenv("PASSWORD_RESET_TOKEN_TTL_SECONDS", "3600"))
+    OTP_TTL_SECONDS = int(os.getenv("OTP_TTL_SECONDS", "600"))
+    OTP_RESEND_COOLDOWN_SECONDS = int(os.getenv("OTP_RESEND_COOLDOWN_SECONDS", "60"))
+    AUTH_RATE_LIMIT_LOGIN_IP = int(os.getenv("AUTH_RATE_LIMIT_LOGIN_IP", "15"))
+    AUTH_RATE_LIMIT_LOGIN_EMAIL = int(os.getenv("AUTH_RATE_LIMIT_LOGIN_EMAIL", "8"))
+    AUTH_RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("AUTH_RATE_LIMIT_WINDOW_SECONDS", "300"))
+    AUTH_RATE_LIMIT_SENSITIVE = int(os.getenv("AUTH_RATE_LIMIT_SENSITIVE", "10"))
+    AUTH_VERIFICATION_MODE = os.getenv("AUTH_VERIFICATION_MODE", "sandbox").lower()
+    AUTH_MFA_SECRET_KEY = os.getenv("AUTH_MFA_SECRET_KEY", "")
+    SMS_PROVIDER_API_KEY = os.getenv("SMS_PROVIDER_API_KEY", "")
+    OWNER_ROLE_CODES = tuple(
+        item.strip()
+        for item in os.getenv("OWNER_ROLE_CODES", "SUPER_ADMIN").split(",")
+        if item.strip()
+    )
 
     @classmethod
     def validate_runtime_secrets(cls):
@@ -60,6 +77,8 @@ class Config:
             not cls.SECRET_KEY or cls.SECRET_KEY == "replace-with-a-long-random-secret"
         ):
             raise RuntimeError("A strong SECRET_KEY must be configured in production.")
+        if cls.APP_ENV == "production" and not cls.DATABASE_CONTEXT_SIGNING_KEY:
+            raise RuntimeError("DATABASE_CONTEXT_SIGNING_KEY must be configured in production.")
 
     @classmethod
     def validate_integration_config(cls, *, require_gmail=False, require_whatsapp=False):

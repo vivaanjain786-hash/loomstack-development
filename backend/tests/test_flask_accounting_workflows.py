@@ -78,7 +78,7 @@ class _ScriptedConnection:
         self.calls.append((sql, p))
         if "SELECT set_config(" in sql:
             return _FakeResult(scalar="ok")
-        if "SELECT status FROM public.app_user" in sql:
+        if "SELECT status FROM public.app_user" in sql or "loomstack_auth_get_user_state" in sql:
             return _FakeResult(scalar="ACTIVE")
         if "FROM public.user_company_access" in sql:
             return _FakeResult(scalar=1)

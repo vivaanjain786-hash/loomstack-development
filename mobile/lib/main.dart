@@ -8,7 +8,8 @@ import 'package:image_picker/image_picker.dart';
 
 import 'accounting_screens.dart';
 import 'api_client.dart';
-import 'portal_onboarding_screens.dart';
+import 'auth_screens.dart';
+import 'invitation_management_screen.dart';
 import 'storage_service.dart';
 
 void main() {
@@ -20,165 +21,39 @@ class LoomStackApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final baseScheme = ColorScheme.fromSeed(
+      seedColor: LoomStackBrand.navy,
+      primary: LoomStackBrand.navy,
+      secondary: LoomStackBrand.teal,
+    );
     return MaterialApp(
-      title: 'LoomStack',
+      title: 'LoomStack ERP',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF243B53)),
+        colorScheme: baseScheme,
         useMaterial3: true,
-        scaffoldBackgroundColor: const Color(0xFFF5F7FA),
-        inputDecorationTheme: const InputDecorationTheme(filled: true, border: OutlineInputBorder()),
-      ),
-      home: const LoginPage(),
-    );
-  }
-}
-
-class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
-
-  @override
-  State<LoginPage> createState() => _LoginPageState();
-}
-
-class _LoginPageState extends State<LoginPage> {
-  final _email = TextEditingController();
-  final _password = TextEditingController();
-  late final LoomStackApi _api;
-  List<dynamic> _companies = [];
-  bool _loading = false;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    const baseUrl = String.fromEnvironment(
-      'API_BASE_URL',
-      defaultValue: 'http://10.0.2.2:5000',
-    );
-    _api = LoomStackApi(baseUrl: baseUrl);
-  }
-
-  @override
-  void dispose() {
-    _email.dispose();
-    _password.dispose();
-    super.dispose();
-  }
-
-  Future<void> _login() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final data = await _api.login(
-        email: _email.text.trim(),
-        password: _password.text,
-      );
-      if (!mounted) return;
-      _password.clear();
-      setState(() {
-        _companies = data['companies'] is List
-            ? List<dynamic>.from(data['companies'] as List)
-            : <dynamic>[];
-      });
-    } catch (error) {
-      if (mounted) setState(() => _error = error.toString());
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  void _selectCompany(Map<String, dynamic> company) {
-    _api.companyId = company['company_id']?.toString();
-    _api.tenantId = company['tenant_id']?.toString() ?? const String.fromEnvironment(
-      'LOOMSTACK_TENANT_ID',
-      defaultValue: '',
-    );
-    if (_api.tenantId?.isEmpty ?? true) {
-      _api.tenantId = null;
-    }
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => DashboardPage(api: _api)),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('LoomStack')),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  _companies.isEmpty ? 'Sign in' : 'Choose workspace',
-                  style: Theme.of(context).textTheme.headlineMedium,
-                ),
-                const SizedBox(height: 16),
-                if (_companies.isEmpty) ...[
-                  TextField(
-                    controller: _email,
-                    keyboardType: TextInputType.emailAddress,
-                    decoration: const InputDecoration(
-                      labelText: 'Email',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _password,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Password',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton(
-                    onPressed: _loading ? null : _login,
-                    child: Text(_loading ? 'Signing in…' : 'Sign in'),
-                  ),
-                  const SizedBox(height: 8),
-                  TextButton(
-                    onPressed: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => CustomerPortalOnboardingPage(api: _api),
-                        ),
-                      );
-                    },
-                    child: const Text('Customer portal onboarding / claim'),
-                  ),
-                ] else
-                  for (final value in _companies)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: FilledButton(
-                        onPressed: () => _selectCompany(
-                          Map<String, dynamic>.from(value as Map),
-                        ),
-                        child: Text(
-                          value['display_name']?.toString() ??
-                              value['company_code']?.toString() ??
-                              'Company',
-                        ),
-                      ),
-                    ),
-                if (_error != null) ...[
-                  const SizedBox(height: 12),
-                  Text(_error!, style: const TextStyle(color: Colors.red)),
-                ],
-              ],
-            ),
+        scaffoldBackgroundColor: LoomStackBrand.surface,
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Colors.white,
+          foregroundColor: LoomStackBrand.navy,
+          elevation: 0,
+          surfaceTintColor: Colors.transparent,
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: const Color(0xFFF8FAFC),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: LoomStackBrand.navy, width: 1.6),
           ),
         ),
       ),
+      home: const LoginPage(),
     );
   }
 }
@@ -193,7 +68,9 @@ class DashboardPage extends StatefulWidget {
 }
 
 class _DashboardPageState extends State<DashboardPage> {
-  Map<String, int> _counts = {};
+  Map<String, dynamic>? _summary;
+  bool _loading = true;
+  int? _loadMs;
   String? _error;
 
   @override
@@ -202,194 +79,368 @@ class _DashboardPageState extends State<DashboardPage> {
     _load();
   }
 
-  Future<void> _load() async {
-    setState(() => _error = null);
+  Future<void> _load({bool forceRefresh = false}) async {
+    final sw = Stopwatch()..start();
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
-      final mills = await widget.api.getList('mills');
-      final suppliers = await widget.api.getList('suppliers');
-      final customers = await widget.api.getList('customers');
-      final orders = await widget.api.getList('procurement/orders');
-      final inventory = await widget.api.getList('inventory/availability');
+      final summary = await widget.api.getExecutiveSummary(forceRefresh: forceRefresh);
+      sw.stop();
       if (!mounted) return;
       setState(() {
-        _counts = {
-          'Mills': mills.length,
-          'Suppliers': suppliers.length,
-          'Customers': customers.length,
-          'Purchase orders': orders.length,
-          'Inventory designs': inventory.length,
-        };
+        _summary = summary;
+        _loadMs = sw.elapsedMilliseconds;
       });
-    } catch (error) {
-      setState(() => _error = error.toString());
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.code == 'SESSION_EXPIRED') {
+        _goToLogin('Your session expired. Please sign in again.');
+        return;
+      }
+      setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Unable to load dashboard right now. Pull to retry.');
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _goToLogin([String? notice]) {
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => LoginPage(initialNotice: notice)),
+      (_) => false,
+    );
+  }
+
+  Future<void> _switchCompany() async {
+    if (widget.api.workspaces.isEmpty) {
+      try {
+        await widget.api.fetchWorkspaces();
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    final selected = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.all(16),
+          children: [
+            Text(
+              'Switch workspace',
+              style: Theme.of(sheetContext)
+                  .textTheme
+                  .titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 12),
+            for (final ws in widget.api.workspaces)
+              ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: LoomStackBrand.navy.withValues(alpha: 0.1),
+                  child: Text(
+                    (ws['company_code']?.toString() ?? 'C').substring(0, 1).toUpperCase(),
+                    style: const TextStyle(color: LoomStackBrand.navy, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                title: Text(ws['display_name']?.toString() ?? ws['company_code']?.toString() ?? 'Company'),
+                subtitle: Text(ws['company_code']?.toString() ?? ''),
+                trailing: ws['company_id']?.toString() == widget.api.companyId
+                    ? const Icon(Icons.check_circle, color: LoomStackBrand.teal)
+                    : null,
+                onTap: () => Navigator.of(sheetContext).pop(ws),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (selected != null && mounted) {
+      widget.api.selectWorkspace(selected);
+      setState(() => _summary = null);
+      await _load(forceRefresh: true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final modules = <Map<String, dynamic>>[
-      {'label': 'Accounting hub', 'endpoint': 'accounting/v2/capabilities', 'title': 'Accounting'},
-      {'label': 'Chart of accounts', 'endpoint': 'accounting/v2/accounts', 'title': 'Chart of accounts'},
-      {'label': 'Accounting journals', 'endpoint': 'accounting/v2/journals', 'title': 'Accounting journals'},
-      {'label': 'Customers', 'endpoint': 'customers', 'title': 'Customers'},
-      {'label': 'Suppliers', 'endpoint': 'suppliers', 'title': 'Suppliers'},
-      {'label': 'Mills', 'endpoint': 'mills', 'title': 'Mills'},
-      {
-        'label': 'Procurement',
-        'endpoint': 'procurement/orders',
-        'title': 'Purchase orders',
-      },
-      {
-        'label': 'Receiving',
-        'endpoint': 'inventory/availability',
-        'title': 'Inventory availability',
-      },
-      {
-        'label': 'Inventory ledger',
-        'endpoint': 'inventory/movements',
-        'title': 'Stock movement ledger',
-      },
-      {
-        'label': 'Sales orders',
-        'endpoint': 'sales/orders',
-        'title': 'Sales orders',
-      },
-      {
-        'label': 'Dispatch',
-        'endpoint': 'dispatches',
-        'title': 'Dispatch tracking',
-      },
-      {
-        'label': 'Invoices',
-        'endpoint': 'sales/invoices',
-        'title': 'Sales invoices',
-      },
-      {
-        'label': 'Catalogue',
-        'endpoint': 'catalogue/designs',
-        'title': 'Fabric catalogue',
-      },
-      {
-        'label': 'OCR',
-        'endpoint': 'ocr/jobs',
-        'title': 'OCR and document review',
-      },
+      {'label': 'Accounting hub', 'icon': Icons.account_balance_outlined, 'endpoint': 'accounting/v2/capabilities', 'title': 'Accounting'},
+      {'label': 'Chart of accounts', 'icon': Icons.list_alt_outlined, 'endpoint': 'accounting/v2/accounts', 'title': 'Chart of accounts'},
+      {'label': 'Accounting journals', 'icon': Icons.menu_book_outlined, 'endpoint': 'accounting/v2/journals', 'title': 'Accounting journals'},
+      {'label': 'Customer invitations', 'icon': Icons.mark_email_read_outlined, 'endpoint': 'customers/portal-invitations', 'title': 'Customer invitations'},
+      {'label': 'Customers', 'icon': Icons.people_outline, 'endpoint': 'customers', 'title': 'Customers'},
+      {'label': 'Suppliers', 'icon': Icons.local_shipping_outlined, 'endpoint': 'suppliers', 'title': 'Suppliers'},
+      {'label': 'Mills', 'icon': Icons.factory_outlined, 'endpoint': 'mills', 'title': 'Mills'},
+      {'label': 'Procurement', 'icon': Icons.shopping_cart_outlined, 'endpoint': 'procurement/orders', 'title': 'Purchase orders'},
+      {'label': 'Receiving', 'icon': Icons.inventory_2_outlined, 'endpoint': 'inventory/availability', 'title': 'Inventory availability'},
+      {'label': 'Inventory ledger', 'icon': Icons.history_outlined, 'endpoint': 'inventory/movements', 'title': 'Stock movement ledger'},
+      {'label': 'Sales orders', 'icon': Icons.point_of_sale_outlined, 'endpoint': 'sales/orders', 'title': 'Sales orders'},
+      {'label': 'Dispatch', 'icon': Icons.fire_truck_outlined, 'endpoint': 'dispatches', 'title': 'Dispatch tracking'},
+      {'label': 'Invoices', 'icon': Icons.receipt_long_outlined, 'endpoint': 'sales/invoices', 'title': 'Sales invoices'},
+      {'label': 'Catalogue', 'icon': Icons.style_outlined, 'endpoint': 'catalogue/designs', 'title': 'Fabric catalogue'},
+      {'label': 'OCR', 'icon': Icons.document_scanner_outlined, 'endpoint': 'ocr/jobs', 'title': 'OCR and document review'},
     ];
+
+    final kpis = <(String, String)>[
+      ('Customers', '${_summary?['customers_count'] ?? '—'}'),
+      ('Suppliers', '${_summary?['suppliers_count'] ?? '—'}'),
+      ('Open POs', '${_summary?['open_purchase_orders'] ?? '—'}'),
+      ('Open SOs', '${_summary?['open_sales_orders'] ?? '—'}'),
+      ('Stock units', '${_summary?['available_inventory_units'] ?? '—'}'),
+      ('Pending docs', '${_summary?['pending_accounting_docs'] ?? '—'}'),
+      ('Receivables', '₹${_summary?['receivables_outstanding'] ?? '—'}'),
+      ('Payables', '₹${_summary?['payables_outstanding'] ?? '—'}'),
+    ];
+
+    final companyLabel = widget.api.companyName ?? widget.api.companyCode ?? 'Workspace';
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('LoomStack dashboard'),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('LoomStack', style: TextStyle(fontWeight: FontWeight.w700)),
+            Text(
+              companyLabel,
+              style: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.copyWith(color: LoomStackBrand.teal),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
         actions: [
-          IconButton(onPressed: _load, icon: const Icon(Icons.refresh)),
+          if (widget.api.workspaces.length > 1)
+            IconButton(
+              tooltip: 'Switch workspace',
+              icon: const Icon(Icons.swap_horiz),
+              onPressed: _switchCompany,
+            ),
           IconButton(
-            tooltip: 'Sign out',
-            icon: const Icon(Icons.logout),
-            onPressed: () {
-              widget.api.clearSession();
-              Navigator.of(context).pushAndRemoveUntil(
-                MaterialPageRoute(builder: (_) => const LoginPage()),
-                (_) => false,
-              );
-            },
+            tooltip: 'Refresh',
+            onPressed: _loading ? null : () => _load(forceRefresh: true),
+            icon: const Icon(Icons.refresh),
           ),
           IconButton(
+            tooltip: 'Local storage',
             onPressed: () => Navigator.of(context).push(
               MaterialPageRoute(
                 builder: (_) => StorageManagementPage(api: widget.api),
               ),
             ),
-            icon: const Icon(Icons.storage),
+            icon: const Icon(Icons.storage_outlined),
+          ),
+          IconButton(
+            tooltip: 'Sign out',
+            icon: const Icon(Icons.logout),
+            onPressed: () async {
+              await widget.api.logout();
+              if (!mounted) return;
+              _goToLogin();
+            },
           ),
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: _load,
+        onRefresh: () => _load(forceRefresh: true),
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            if (_error != null)
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    _error!,
-                    style: const TextStyle(color: Colors.red),
-                  ),
-                ),
-              ),
+            if (_error != null) ...[
+              StatusBanner(message: _error!, onRetry: () => _load(forceRefresh: true)),
+              const SizedBox(height: 12),
+            ],
             Container(
-              padding: const EdgeInsets.all(24),
+              padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                gradient: const LinearGradient(colors: [Color(0xFF243B53), Color(0xFF147D92)]),
-                borderRadius: BorderRadius.circular(24),
+                gradient: const LinearGradient(
+                  colors: [LoomStackBrand.navy, LoomStackBrand.teal],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                borderRadius: BorderRadius.circular(20),
               ),
-              child: const Column(
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.dashboard_outlined, color: Colors.white, size: 32),
-                  SizedBox(height: 12),
-                  Text('Your textile workspace', style: TextStyle(color: Colors.white, fontSize: 25, fontWeight: FontWeight.bold)),
-                  SizedBox(height: 8),
-                  Text('Manage operations, inventory and accounts', style: TextStyle(color: Colors.white70)),
+                  Row(
+                    children: [
+                      const Icon(Icons.dashboard_outlined, color: Colors.white, size: 28),
+                      const Spacer(),
+                      if (_loadMs != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            '${_loadMs}ms',
+                            style: const TextStyle(color: Colors.white, fontSize: 11),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    companyLabel,
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Operations, inventory & accounting overview',
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodyMedium
+                        ?.copyWith(color: Colors.white.withValues(alpha: 0.85)),
+                  ),
                 ],
               ),
             ),
             const SizedBox(height: 16),
-            Wrap(
-              spacing: 12,
-              runSpacing: 12,
-              children: [
-                for (final entry in _counts.entries)
-                  SizedBox(
-                    width: 160,
-                    child: Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${entry.value}',
-                              style: Theme.of(context).textTheme.headlineSmall,
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final columns = constraints.maxWidth >= 560 ? 4 : 2;
+                final spacing = 10.0;
+                final tileWidth =
+                    (constraints.maxWidth - spacing * (columns - 1)) / columns;
+                if (_loading && _summary == null) {
+                  return Wrap(
+                    spacing: spacing,
+                    runSpacing: spacing,
+                    children: [
+                      for (var i = 0; i < 6; i++)
+                        SizedBox(
+                          width: tileWidth,
+                          height: 82,
+                          child: Card(
+                            elevation: 0,
+                            color: const Color(0xFFE2E8F0),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
                             ),
-                            const SizedBox(height: 6),
-                            Text(entry.key),
-                          ],
+                          ),
+                        ),
+                    ],
+                  );
+                }
+                return Wrap(
+                  spacing: spacing,
+                  runSpacing: spacing,
+                  children: [
+                    for (final item in kpis)
+                      SizedBox(
+                        width: tileWidth,
+                        child: Card(
+                          elevation: 0,
+                          color: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            side: const BorderSide(color: Color(0xFFE2E8F0)),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  alignment: Alignment.centerLeft,
+                                  child: Text(
+                                    item.$2,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleLarge
+                                        ?.copyWith(
+                                          fontWeight: FontWeight.w700,
+                                          color: LoomStackBrand.navy,
+                                        ),
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  item.$1,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(color: LoomStackBrand.slate),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                  ),
-              ],
+                  ],
+                );
+              },
             ),
-            const SizedBox(height: 16),
-            for (final module in modules)
-              ListTile(
-                leading: const Icon(Icons.folder_outlined),
-                title: Text(module['label'] as String),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => module['label'] == 'Accounting hub'
-                          ? MobileAccountingHubPage(api: widget.api)
-                          : module['label'] == 'Sales orders'
-                          ? SalesWorkflowPage(api: widget.api)
-                          : module['label'] == 'Procurement'
-                              ? MobileProcurementPage(api: widget.api)
-                          : module['label'] == 'Receiving'
-                              ? ReceivingWorkflowPage(api: widget.api)
-                              : module['label'] == 'Dispatch'
-                                  ? MobileDispatchPage(api: widget.api)
-                                  : module['label'] == 'OCR'
-                                      ? OcrWorkflowPage(api: widget.api)
-                              : ApiListPage(
-                              api: widget.api,
-                              title: module['title'] as String,
-                              endpoint: module['endpoint'] as String,
-                            ),
-                    ),
-                  );
-                },
+            const SizedBox(height: 18),
+            Text(
+              'Modules',
+              style: Theme.of(context)
+                  .textTheme
+                  .titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w700, color: LoomStackBrand.navy),
+            ),
+            const SizedBox(height: 8),
+            Card(
+              elevation: 0,
+              color: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: const BorderSide(color: Color(0xFFE2E8F0)),
               ),
+              child: Column(
+                children: [
+                  for (var i = 0; i < modules.length; i++) ...[
+                    if (i > 0) const Divider(height: 1),
+                    ListTile(
+                      leading: Icon(
+                        modules[i]['icon'] as IconData,
+                        color: LoomStackBrand.navy,
+                      ),
+                      title: Text(modules[i]['label'] as String),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () {
+                        final label = modules[i]['label'] as String;
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => label == 'Accounting hub'
+                                ? MobileAccountingHubPage(api: widget.api)
+                                : label == 'Customer invitations'
+                                    ? InvitationManagementPage(api: widget.api)
+                                    : label == 'Sales orders'
+                                        ? SalesWorkflowPage(api: widget.api)
+                                        : label == 'Procurement'
+                                            ? MobileProcurementPage(api: widget.api)
+                                            : label == 'Receiving'
+                                                ? ReceivingWorkflowPage(api: widget.api)
+                                                : label == 'Dispatch'
+                                                    ? MobileDispatchPage(api: widget.api)
+                                                    : label == 'OCR'
+                                                        ? OcrWorkflowPage(api: widget.api)
+                                                        : ApiListPage(
+                                                            api: widget.api,
+                                                            title: modules[i]['title'] as String,
+                                                            endpoint: modules[i]['endpoint'] as String,
+                                                          ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -1246,7 +1297,7 @@ class _ApiListPageState extends State<ApiListPage> {
         _filtered = rows;
       });
     } catch (error) {
-      setState(() => _error = error.toString());
+      if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -1270,15 +1321,14 @@ class _ApiListPageState extends State<ApiListPage> {
               decoration: const InputDecoration(
                 labelText: 'Search',
                 prefixIcon: Icon(Icons.search),
-                border: OutlineInputBorder(),
               ),
             ),
           ),
           if (_loading) const LinearProgressIndicator(),
           if (_error != null)
             Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(_error!, style: const TextStyle(color: Colors.red)),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: StatusBanner(message: _error!, onRetry: _load),
             ),
           Expanded(
             child: _filtered.isEmpty && !_loading

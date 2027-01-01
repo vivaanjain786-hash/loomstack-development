@@ -708,6 +708,22 @@
       "description": "Provisional policy registry (pending CA review), period reopen audit log, Tally staging RLS, and query indexes",
       "replaces_functions": [],
       "creates_triggers": []
+    },
+    {
+      "migration_id": "20270102_auth_hardening_and_sessions",
+      "path": "docs/database/20270102_auth_hardening_and_sessions.sql",
+      "sha256": "7801767e7040d21fe239707d29a3fdd571d18eeb8a7a61233b3e1c34c9b792dc",
+      "depends_on": [
+        "20270101_operational_security_hardening",
+        "20270101_customer_portal_onboarding"
+      ],
+      "category": "security-auth",
+      "mode": "apply",
+      "description": "Restricted auth authority functions, server-side sessions, single-use activation/reset tokens, OTP verification challenges, TOTP MFA, recovery codes, pre-membership customer onboarding claim, and staff invitation listing",
+      "replaces_functions": [
+        "claim_customer_portal_invitation"
+      ],
+      "creates_triggers": []
     }
   ]
 }
