@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
+import { Button } from "@astryxdesign/core/Button";
 import { useRouter } from "next/navigation";
 
 export default function PortalLoginPage() {
@@ -41,7 +42,7 @@ export default function PortalLoginPage() {
           <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required />
         </label>
         {error && <p className="state error">{error}</p>}
-        <button className="button" type="submit">Sign in</button>
+        <Button label="Sign in" variant="primary" size="lg" width="100%" type="submit" />
       </form>
     </main>
   );

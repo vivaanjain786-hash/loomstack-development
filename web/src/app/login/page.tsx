@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useState } from "react";
+import { Button } from "@astryxdesign/core/Button";
 import { useRouter } from "next/navigation";
 
 export default function LoginPage() {
@@ -47,9 +48,7 @@ export default function LoginPage() {
           <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} required />
         </label>
         {error && <p className="state error">{error}</p>}
-        <button className="button" disabled={loading} type="submit">
-          {loading ? "Signing in…" : "Sign in"}
-        </button>
+        <Button label="Sign in" variant="primary" type="submit" size="lg" width="100%" isLoading={loading} />
       </form>
     </main>
   );

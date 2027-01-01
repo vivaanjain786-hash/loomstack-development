@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { Button } from "@astryxdesign/core/Button";
+import { FabricThemeControl } from "./FabricThemeControl";
 
 const navigation = [
   { href: "/dashboard", label: "Dashboard" },
@@ -30,12 +32,13 @@ export function AppShell({
     <div className="app-shell">
       <aside className="sidebar">
         <Link className="brand" href="/dashboard">LoomStack</Link>
-        <nav>
+        <nav aria-label="Workspace navigation">
           {navigation.map((item) => (
             <Link
               key={item.href}
               className={pathname.startsWith(item.href) ? "nav-link active" : "nav-link"}
               href={item.href}
+              aria-current={pathname.startsWith(item.href) ? "page" : undefined}
             >
               {item.label}
             </Link>
@@ -45,7 +48,7 @@ export function AppShell({
       <main className="workspace">
         <header className="topbar">
           <h1>{title}</h1>
-          <Link className="button secondary" href="/login">Switch workspace</Link>
+          <div className="topbar-actions"><FabricThemeControl /><Button label="Switch workspace" variant="secondary" href="/login" as={Link} /></div>
         </header>
         <div className="content">{children}</div>
       </main>

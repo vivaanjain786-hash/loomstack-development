@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "@astryxdesign/core/Button";
 import { useState } from "react";
 
 type Props = {
@@ -82,8 +83,8 @@ export function PublicProductEnquiry({
         <label>Quantity<input name="quantity" type="number" min="0.01" step="0.01" required /></label>
         <label>Quantity basis<select name="quantity_unit"><option>METRE</option><option>TAKA</option><option>ROLL</option></select></label>
         <label>Message<textarea name="message" /></label>
-        <button className="button" disabled={busy}>Send enquiry</button>
-        <button className="button secondary" type="button" onClick={shareLink}>Share product link</button>
+        <Button label="Send enquiry" variant="primary" type="submit" isLoading={busy} />
+        <Button label="Share product link" variant="secondary" onClick={shareLink} />
       </form>
       {(error || message) && <p className={error ? "state error" : "state"}>{error || message}</p>}
     </section>

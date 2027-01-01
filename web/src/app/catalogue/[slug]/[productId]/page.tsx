@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { FabricSwatchViewer } from "@/components/FabricSwatchViewer";
 import { PublicProductEnquiry } from "@/components/PublicProductEnquiry";
 
 type PageProps = { params: Promise<{ slug: string; productId: string }> };
@@ -50,7 +51,7 @@ export default async function PublicProductPage({ params }: PageProps) {
         </div>
         <a className="button secondary" href={`/catalogue/${slug}`}>Back to catalogue</a>
       </header>
-      <section className="panel">
+      <section className="fabric-detail-grid"><FabricSwatchViewer key={productId} slug={slug} product={product} name={String(snapshot.design_name ?? snapshot.design_number ?? "Fabric")} /><div className="panel fabric-detail-info">
         {snapshot.mill_name && <p><b>Mill:</b> {String(snapshot.mill_name)}</p>}
         {snapshot.quality_name && <p><b>Quality:</b> {String(snapshot.quality_name)}</p>}
         {snapshot.design_name && <p><b>Design name:</b> {String(snapshot.design_name)}</p>}
@@ -74,7 +75,7 @@ export default async function PublicProductPage({ params }: PageProps) {
           </p>
         )}
         {product.price && <p><b>Wholesale price:</b> ₹{String(product.price)}</p>}
-      </section>
+      </div></section>
       <PublicProductEnquiry
         slug={slug}
         catalogueProductId={String(product.catalogue_product_id)}

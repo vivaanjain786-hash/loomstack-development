@@ -49,7 +49,7 @@ th { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacin
 .catalogue-card { background:white; border:1px solid var(--line); border-radius:12px; padding:18px; }
 .catalogue-card h2 { margin:8px 0; }
 .catalogue-card p { color:var(--muted); }
-.catalogue-card span { color:var(--teal); font-size:13px; font-weight:700; }
+.catalogue-card .catalogue-availability { color:var(--teal); font-size:13px; font-weight:700; }
 .catalogue-mill { font-size:12px; letter-spacing:.08em; text-transform:uppercase; }
 .history-list { list-style:none; margin:12px 0 0; padding:0; display:grid; gap:8px; }
 .history-list li { display:flex; justify-content:space-between; border-top:1px solid var(--line); padding-top:8px; }
@@ -69,4 +69,86 @@ th { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacin
   .content { padding:16px; }
   .panel-header { align-items:flex-start; flex-direction:column; }
   .search { max-width:none; }
+}
+
+/* LoomStack Clean Editorial. Astryx's layered defaults are overridden here for
+   both the root (portals) and the theme wrapper. Semantic statuses stay native. */
+:root {
+  --loom-fabric: #C2410C;
+  --loom-accent: #C2410C;
+  --loom-accent-muted: #F8E8E2;
+  --ink: #18181B;
+  --muted: #71717A;
+  --line: #E4E4E7;
+  --paper: #FAFAFA;
+  --navy: #111827;
+  --teal: #15803d;
+}
+[data-astryx-theme="neutral"] {
+  --color-background-body: #FAFAFA;
+  --color-background-surface: #FFFFFF;
+  --color-background-card: #FFFFFF;
+  --color-background-popover: #FFFFFF;
+  --color-background-muted: #FAFAFA;
+  --color-text-primary: #18181B;
+  --color-text-secondary: #71717A;
+  --color-border: #E4E4E7;
+  --color-accent: var(--loom-accent);
+  --color-accent-muted: var(--loom-accent-muted);
+  --color-text-accent: var(--loom-accent);
+  --color-icon-accent: var(--loom-accent);
+  --color-on-accent: #FFFFFF;
+  --focus-outline-color: var(--loom-accent);
+}
+body { font-family: var(--font-family-body, Arial, sans-serif); }
+.button { background:var(--loom-accent); transition: background-color .35s, border-color .35s; }
+.button.secondary { color:var(--loom-accent); }
+.button:disabled { opacity:.55; cursor:not-allowed; }
+.sidebar { background:#FFFFFF; color:var(--navy); border-right:1px solid var(--line); }
+.brand { letter-spacing:-.025em; }
+.nav-link { color:var(--muted); transition: background-color .35s, color .35s; }
+.nav-link.active, .nav-link:hover { background:var(--loom-accent-muted); color:var(--loom-accent); }
+.nav-link.active { box-shadow:inset 3px 0 var(--loom-accent); font-weight:650; }
+.topbar { height:auto; min-height:74px; gap:16px; padding-block:14px; }
+.topbar-actions, .fabric-theme-control, .fabric-viewer-controls { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.theme-chip { width:22px; height:22px; border-radius:50%; border:1px solid var(--line); flex-shrink:0; }
+.theme-code { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+.dashboard-hero, .catalogue-hero { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:20px; background:var(--loom-accent-muted); border-radius:16px; padding:clamp(24px,5vw,56px); margin-bottom:24px; transition:background-color .35s; }
+.dashboard-hero h2, .catalogue-hero h2 { font-family:Georgia,serif; font-size:clamp(26px,4vw,44px); line-height:1.15; color:var(--navy); margin:0; font-weight:400; }
+.dashboard-hero p, .catalogue-hero p { margin:8px 0 0; color:var(--ink); }
+.metric strong { color:var(--navy); }
+.login-shell { background:var(--paper); }
+.login-card .xds-button { margin-top:12px; }
+.portal-header { flex-wrap:wrap; gap:16px; }
+.catalogue-filters { grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); margin-bottom:24px; }
+.catalogue-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr)); gap:22px; align-items:start; }
+.catalogue-card { min-width:0; display:flex; flex-direction:column; gap:9px; }
+.catalogue-card .fabric-tile { display:block; position:relative; border-radius:8px; overflow:hidden; background:#F4F4F5; aspect-ratio:4/3; }
+.fabric-tile img, .fabric-photo-button img { display:block; width:100%; height:100%; object-fit:cover; }
+.fabric-tile img { transition:transform .35s ease; }
+.fabric-tile:hover img { transform:scale(1.035); }
+.fabric-tile-label { position:absolute; bottom:10px; left:10px; background:#FFFFFF; color:var(--ink)!important; padding:6px 9px; font-size:12px; border-radius:6px; }
+.catalogue-enquiry { padding-block:8px; }
+.catalogue-enquiry summary { cursor:pointer; color:var(--loom-accent); font-weight:600; }
+.catalogue-enquiry .create-form { grid-template-columns:minmax(0,1fr); margin-top:12px; }
+.fabric-detail-grid { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:24px; align-items:start; }
+.fabric-preview { aspect-ratio:4/3; display:grid; overflow:hidden; background:#F4F4F5; border:1px solid var(--line); border-radius:12px; }
+.fabric-photo-button { width:100%; height:100%; display:block; background:transparent; border:0; padding:0; cursor:pointer; }
+.fabric-placeholder, .solid-swatch { width:100%; height:100%; display:grid; place-items:center; color:var(--muted)!important; }
+.fabric-viewer-controls { margin:16px 0 8px; }
+.fabric-detail-info p { margin-block:8px; }
+.fabric-detail-info ul { padding-left:20px; }
+:where(a,button,input,select,textarea,summary):focus-visible { outline:2px solid var(--loom-accent); outline-offset:3px; }
+input[type="checkbox"], input[type="radio"] { width:auto; accent-color:var(--loom-accent); }
+textarea { min-width:0; max-width:100%; width:100%; padding:10px; border:1px solid var(--line); border-radius:8px; }
+@media (max-width:760px) {
+  .sidebar { border-right:0; border-bottom:1px solid var(--line); }
+  .topbar { flex-wrap:wrap; }
+  .portal-shell { padding:16px; }
+  .fabric-detail-grid { grid-template-columns:1fr; }
+  .workflow-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); }
+  .create-form { grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); }
+}
+@media (prefers-reduced-motion:reduce) {
+  .button,.nav-link,.dashboard-hero,.catalogue-hero,.fabric-tile img { transition:none; }
 }
