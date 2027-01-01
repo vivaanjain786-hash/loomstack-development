@@ -1,0 +1,747 @@
+{
+  "status": "observed catalog only; not executable baseline",
+  "tables": [
+    {
+      "table_name": "account_group",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "11"
+    },
+    {
+      "table_name": "accounting_access_grant",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "10"
+    },
+    {
+      "table_name": "accounting_payable",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "11"
+    },
+    {
+      "table_name": "accounting_period",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "11"
+    },
+    {
+      "table_name": "accounting_receivable",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "11"
+    },
+    {
+      "table_name": "agent",
+      "rls": true,
+      "forced": false,
+      "columns": "4",
+      "constraints": "5"
+    },
+    {
+      "table_name": "app_user",
+      "rls": true,
+      "forced": false,
+      "columns": "13",
+      "constraints": "9"
+    },
+    {
+      "table_name": "audit_event",
+      "rls": true,
+      "forced": false,
+      "columns": "13",
+      "constraints": "8"
+    },
+    {
+      "table_name": "bank_reconciliation_match",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "11"
+    },
+    {
+      "table_name": "bank_statement_import",
+      "rls": true,
+      "forced": false,
+      "columns": "5",
+      "constraints": "8"
+    },
+    {
+      "table_name": "bank_statement_line",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "11"
+    },
+    {
+      "table_name": "brand_owner",
+      "rls": true,
+      "forced": false,
+      "columns": "3",
+      "constraints": "6"
+    },
+    {
+      "table_name": "brand_range",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "10"
+    },
+    {
+      "table_name": "business_event",
+      "rls": true,
+      "forced": false,
+      "columns": "9",
+      "constraints": "10"
+    },
+    {
+      "table_name": "cash_bank_account",
+      "rls": true,
+      "forced": false,
+      "columns": "5",
+      "constraints": "9"
+    },
+    {
+      "table_name": "challan_number_sequence",
+      "rls": true,
+      "forced": false,
+      "columns": "5",
+      "constraints": "8"
+    },
+    {
+      "table_name": "company",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "14"
+    },
+    {
+      "table_name": "company_profile",
+      "rls": true,
+      "forced": false,
+      "columns": "23",
+      "constraints": "18"
+    },
+    {
+      "table_name": "credit_debit_note",
+      "rls": true,
+      "forced": false,
+      "columns": "9",
+      "constraints": "14"
+    },
+    {
+      "table_name": "customer_address",
+      "rls": true,
+      "forced": false,
+      "columns": "11",
+      "constraints": "10"
+    },
+    {
+      "table_name": "customer_agent_assignment",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "10"
+    },
+    {
+      "table_name": "customer_collection_confirmation",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "7"
+    },
+    {
+      "table_name": "customer_company_account",
+      "rls": true,
+      "forced": true,
+      "columns": "7",
+      "constraints": "12"
+    },
+    {
+      "table_name": "customer_contact",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "8"
+    },
+    {
+      "table_name": "customer_delivery_challan",
+      "rls": true,
+      "forced": false,
+      "columns": "9",
+      "constraints": "12"
+    },
+    {
+      "table_name": "customer_identity",
+      "rls": true,
+      "forced": true,
+      "columns": "6",
+      "constraints": "5"
+    },
+    {
+      "table_name": "customer_portal_membership",
+      "rls": true,
+      "forced": true,
+      "columns": "6",
+      "constraints": "9"
+    },
+    {
+      "table_name": "customer_return_case",
+      "rls": true,
+      "forced": false,
+      "columns": "9",
+      "constraints": "11"
+    },
+    {
+      "table_name": "customer_return_line",
+      "rls": true,
+      "forced": false,
+      "columns": "12",
+      "constraints": "11"
+    },
+    {
+      "table_name": "dispatch_line",
+      "rls": true,
+      "forced": false,
+      "columns": "9",
+      "constraints": "13"
+    },
+    {
+      "table_name": "dispatch_packaging",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "6"
+    },
+    {
+      "table_name": "document_asset",
+      "rls": true,
+      "forced": false,
+      "columns": "9",
+      "constraints": "10"
+    },
+    {
+      "table_name": "email_attachment",
+      "rls": true,
+      "forced": false,
+      "columns": "3",
+      "constraints": "7"
+    },
+    {
+      "table_name": "email_message",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "5"
+    },
+    {
+      "table_name": "eway_bill_record",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "6"
+    },
+    {
+      "table_name": "extraction_result",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "7"
+    },
+    {
+      "table_name": "fabric_design",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "11"
+    },
+    {
+      "table_name": "fabric_quality",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "10"
+    },
+    {
+      "table_name": "fabric_sample",
+      "rls": true,
+      "forced": false,
+      "columns": "9",
+      "constraints": "9"
+    },
+    {
+      "table_name": "fabric_shade",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "8"
+    },
+    {
+      "table_name": "financial_year",
+      "rls": true,
+      "forced": false,
+      "columns": "4",
+      "constraints": "8"
+    },
+    {
+      "table_name": "goods_receipt",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "11"
+    },
+    {
+      "table_name": "goods_receipt_line",
+      "rls": true,
+      "forced": false,
+      "columns": "13",
+      "constraints": "13"
+    },
+    {
+      "table_name": "integration_connection",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "7"
+    },
+    {
+      "table_name": "inventory_location",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "10"
+    },
+    {
+      "table_name": "inventory_reservation",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "8"
+    },
+    {
+      "table_name": "inventory_unit",
+      "rls": true,
+      "forced": false,
+      "columns": "11",
+      "constraints": "18"
+    },
+    {
+      "table_name": "journal_entry",
+      "rls": true,
+      "forced": false,
+      "columns": "10",
+      "constraints": "14"
+    },
+    {
+      "table_name": "journal_entry_line",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "11"
+    },
+    {
+      "table_name": "journal_reversal_link",
+      "rls": true,
+      "forced": false,
+      "columns": "5",
+      "constraints": "12"
+    },
+    {
+      "table_name": "ledger_account",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "11"
+    },
+    {
+      "table_name": "loomstack_dummy_seed_registry",
+      "rls": true,
+      "forced": false,
+      "columns": "4",
+      "constraints": "5"
+    },
+    {
+      "table_name": "lr_record",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "7"
+    },
+    {
+      "table_name": "mill",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "11"
+    },
+    {
+      "table_name": "mill_style",
+      "rls": true,
+      "forced": false,
+      "columns": "4",
+      "constraints": "7"
+    },
+    {
+      "table_name": "mill_supplier_relationship",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "12"
+    },
+    {
+      "table_name": "notification",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "10"
+    },
+    {
+      "table_name": "notification_attempt",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "7"
+    },
+    {
+      "table_name": "ocr_job",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "7"
+    },
+    {
+      "table_name": "outbox_message",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "8"
+    },
+    {
+      "table_name": "payable_allocation",
+      "rls": true,
+      "forced": false,
+      "columns": "5",
+      "constraints": "10"
+    },
+    {
+      "table_name": "payment_allocation",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "11"
+    },
+    {
+      "table_name": "payment_receipt",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "11"
+    },
+    {
+      "table_name": "permission",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "8"
+    },
+    {
+      "table_name": "procurement_order",
+      "rls": true,
+      "forced": false,
+      "columns": "11",
+      "constraints": "17"
+    },
+    {
+      "table_name": "procurement_order_line",
+      "rls": true,
+      "forced": false,
+      "columns": "12",
+      "constraints": "14"
+    },
+    {
+      "table_name": "procurement_order_version",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "11"
+    },
+    {
+      "table_name": "receipt_challan_link",
+      "rls": true,
+      "forced": false,
+      "columns": "2",
+      "constraints": "5"
+    },
+    {
+      "table_name": "receipt_inspection",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "8"
+    },
+    {
+      "table_name": "receivable_allocation",
+      "rls": true,
+      "forced": false,
+      "columns": "5",
+      "constraints": "10"
+    },
+    {
+      "table_name": "recipient_route",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "10"
+    },
+    {
+      "table_name": "reservation_unit",
+      "rls": true,
+      "forced": false,
+      "columns": "2",
+      "constraints": "5"
+    },
+    {
+      "table_name": "review_decision",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "9"
+    },
+    {
+      "table_name": "role",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "8"
+    },
+    {
+      "table_name": "role_permission",
+      "rls": true,
+      "forced": false,
+      "columns": "3",
+      "constraints": "6"
+    },
+    {
+      "table_name": "sales_dispatch",
+      "rls": true,
+      "forced": false,
+      "columns": "10",
+      "constraints": "12"
+    },
+    {
+      "table_name": "sales_enquiry",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "8"
+    },
+    {
+      "table_name": "sales_invoice",
+      "rls": true,
+      "forced": false,
+      "columns": "15",
+      "constraints": "17"
+    },
+    {
+      "table_name": "sales_invoice_line",
+      "rls": true,
+      "forced": false,
+      "columns": "14",
+      "constraints": "14"
+    },
+    {
+      "table_name": "sales_order",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "10"
+    },
+    {
+      "table_name": "sales_order_line",
+      "rls": true,
+      "forced": false,
+      "columns": "10",
+      "constraints": "11"
+    },
+    {
+      "table_name": "sales_order_version",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "9"
+    },
+    {
+      "table_name": "sample_book",
+      "rls": true,
+      "forced": false,
+      "columns": "9",
+      "constraints": "11"
+    },
+    {
+      "table_name": "sample_label",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "9"
+    },
+    {
+      "table_name": "schema_migrations",
+      "rls": true,
+      "forced": false,
+      "columns": "5",
+      "constraints": "6"
+    },
+    {
+      "table_name": "stock_count",
+      "rls": true,
+      "forced": false,
+      "columns": "7",
+      "constraints": "9"
+    },
+    {
+      "table_name": "stock_count_line",
+      "rls": true,
+      "forced": false,
+      "columns": "9",
+      "constraints": "7"
+    },
+    {
+      "table_name": "stock_movement",
+      "rls": true,
+      "forced": false,
+      "columns": "15",
+      "constraints": "19"
+    },
+    {
+      "table_name": "supplier",
+      "rls": true,
+      "forced": false,
+      "columns": "16",
+      "constraints": "18"
+    },
+    {
+      "table_name": "supplier_challan",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "11"
+    },
+    {
+      "table_name": "supplier_challan_line",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "6"
+    },
+    {
+      "table_name": "supplier_confirmation",
+      "rls": true,
+      "forced": false,
+      "columns": "11",
+      "constraints": "8"
+    },
+    {
+      "table_name": "supplier_confirmation_line",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "8"
+    },
+    {
+      "table_name": "supplier_invoice",
+      "rls": true,
+      "forced": false,
+      "columns": "12",
+      "constraints": "15"
+    },
+    {
+      "table_name": "supplier_invoice_line",
+      "rls": true,
+      "forced": false,
+      "columns": "11",
+      "constraints": "8"
+    },
+    {
+      "table_name": "tally_migration_batch",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "12"
+    },
+    {
+      "table_name": "tally_migration_exception",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "9"
+    },
+    {
+      "table_name": "tally_posted_reference",
+      "rls": true,
+      "forced": false,
+      "columns": "6",
+      "constraints": "10"
+    },
+    {
+      "table_name": "tally_reconciliation_check",
+      "rls": true,
+      "forced": false,
+      "columns": "14",
+      "constraints": "15"
+    },
+    {
+      "table_name": "tally_source_archive",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "13"
+    },
+    {
+      "table_name": "tally_staging_record",
+      "rls": true,
+      "forced": false,
+      "columns": "8",
+      "constraints": "11"
+    },
+    {
+      "table_name": "tenant",
+      "rls": true,
+      "forced": false,
+      "columns": "5",
+      "constraints": "8"
+    },
+    {
+      "table_name": "tenant_user_access",
+      "rls": true,
+      "forced": false,
+      "columns": "5",
+      "constraints": "10"
+    },
+    {
+      "table_name": "transporter",
+      "rls": true,
+      "forced": false,
+      "columns": "4",
+      "constraints": "5"
+    },
+    {
+      "table_name": "user_company_access",
+      "rls": true,
+      "forced": false,
+      "columns": "9",
+      "constraints": "13"
+    },
+    {
+      "table_name": "user_role",
+      "rls": true,
+      "forced": false,
+      "columns": "9",
+      "constraints": "11"
+    }
+  ]
+}
