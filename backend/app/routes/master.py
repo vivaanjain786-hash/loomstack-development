@@ -263,6 +263,12 @@ def customer_catalogue():
             SELECT d.design_id, d.design_number, d.design_name, d.status,
                    d.quality_id, q.quality_name, q.grade,
                    m.mill_name,
+                   (SELECT CASE WHEN COUNT(*) = 1
+                                THEN MIN(cp.catalogue_product_id::text) END
+                    FROM public.catalogue_product cp
+                    WHERE cp.company_id = :company_id
+                      AND cp.design_id = d.design_id
+                      AND cp.status = 'PUBLISHED') AS catalogue_product_id,
                    COUNT(*) FILTER (WHERE u.company_id = :company_id
                                      AND u.unit_status = 'AVAILABLE') AS available_units
             FROM public.fabric_design d

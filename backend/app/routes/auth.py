@@ -113,12 +113,15 @@ def login():
                     SELECT membership.membership_id,
                            membership.customer_account_id,
                            account.company_id,
+                           company.display_name,
+                           company.company_code,
                            account.portal_status,
                            account.account_status
                     FROM public.customer_portal_membership membership
                     JOIN public.customer_company_account account
                       ON account.customer_account_id = membership.customer_account_id
-                    WHERE membership.user_id = :user_id
+                    JOIN public.company company ON company.company_id = account.company_id
+                    WHERE company.status = 'ACTIVE' AND membership.user_id = :user_id
                       AND membership.status = 'ACTIVE'
                       AND membership.revoked_at IS NULL
                       AND account.portal_status = 'ACTIVE'

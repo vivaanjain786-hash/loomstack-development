@@ -81,6 +81,18 @@ class LoomStackApi {
     return data;
   }
 
+  Future<Map<String, dynamic>> removeFavourite(String productId) async {
+    final response = await http.delete(
+      Uri.parse('$baseUrl/api/v1/catalogue/favourites/${Uri.encodeComponent(productId)}'),
+      headers: _headers,
+    );
+    final data = _decode(response);
+    if (response.statusCode >= 400) {
+      throw ApiException(_message(data), response.statusCode);
+    }
+    return data;
+  }
+
   Future<Map<String, dynamic>> post(
     String path,
     Map<String, dynamic> body, {

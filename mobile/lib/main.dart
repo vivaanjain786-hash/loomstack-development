@@ -7,6 +7,8 @@ import 'package:uuid/uuid.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'api_client.dart';
+import 'experience.dart';
+import 'portal.dart';
 import 'storage_service.dart';
 
 void main() {
@@ -21,10 +23,7 @@ class LoomStackApp extends StatelessWidget {
     return MaterialApp(
       title: 'LoomStack',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF243B53)),
-        useMaterial3: true,
-      ),
+      theme: loomTheme(),
       home: const LoginPage(),
     );
   }
@@ -42,6 +41,7 @@ class _LoginPageState extends State<LoginPage> {
   final _password = TextEditingController();
   late final LoomStackApi _api;
   List<dynamic> _companies = [];
+  bool _buyer = false;
   bool _loading = false;
   String? _error;
 
@@ -71,20 +71,24 @@ class _LoginPageState extends State<LoginPage> {
       final data = await _api.login(
         email: _email.text.trim(),
         password: _password.text,
+        principalType: _buyer ? "customer" : "internal",
       );
+      if (!mounted) return;
+      _password.clear();
       setState(() {
         _companies = data['companies'] is List
             ? List<dynamic>.from(data['companies'] as List)
             : <dynamic>[];
       });
     } catch (error) {
-      setState(() => _error = error.toString());
+      if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
   void _selectCompany(Map<String, dynamic> company) {
+    final nav = Navigator.of(context);
     _api.companyId = company['company_id']?.toString();
     _api.tenantId = const String.fromEnvironment(
       'LOOMSTACK_TENANT_ID',
@@ -93,15 +97,46 @@ class _LoginPageState extends State<LoginPage> {
     if (_api.tenantId?.isEmpty ?? true) {
       _api.tenantId = _api.companyId;
     }
+
+    _api.customerAccountId = company['customer_account_id']?.toString();
+    final name = companyName(company);
+    if (_api.companyId == null || (_buyer && _api.customerAccountId == null)) {
+      setState(() => _error = 'This membership is incomplete.');
+      return;
+    }
     Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => DashboardPage(api: _api)),
+      loomRoute(
+        Theme(
+          data: loomTheme(name.toLowerCase().contains('meghaji')),
+          child: _buyer
+              ? BuyerPortal(
+                  api: _api,
+                  name: name,
+                  signOut: () {
+                    _api.session = null;
+                    nav.pushAndRemoveUntil(
+                      loomRoute(const LoginPage()),
+                      (_) => false,
+                    );
+                  },
+                )
+              : DashboardPage(api: _api, name: name),
+        ),
+      ),
     );
+  }
+
+  String companyName(Map company) {
+    final id = company['company_id']?.toString() ?? '';
+    return (company['display_name'] ??
+            company['company_code'] ??
+            'Workspace ${id.split("-").first}')
+        .toString();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('LoomStack')),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 480),
@@ -110,6 +145,28 @@ class _LoginPageState extends State<LoginPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                const WeaveHero(
+                  kicker: 'LoomStack',
+                  title: 'Fabric in focus',
+                  caption: 'Your textile workspace, from mill to delivery.',
+                ),
+                const SizedBox(height: 24),
+                if (_companies.isEmpty) ...[
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('Staff')),
+                      ButtonSegment(value: true, label: Text('Customer')),
+                    ],
+                    selected: {_buyer},
+                    onSelectionChanged: _loading
+                        ? null
+                        : (s) => setState(() {
+                            _buyer = s.first;
+                            _error = null;
+                          }),
+                  ),
+                  const SizedBox(height: 18),
+                ],
                 Text(
                   _companies.isEmpty ? 'Sign in' : 'Choose workspace',
                   style: Theme.of(context).textTheme.headlineMedium,
@@ -119,19 +176,13 @@ class _LoginPageState extends State<LoginPage> {
                   TextField(
                     controller: _email,
                     keyboardType: TextInputType.emailAddress,
-                    decoration: const InputDecoration(
-                      labelText: 'Email',
-                      border: OutlineInputBorder(),
-                    ),
+                    decoration: const InputDecoration(labelText: 'Email'),
                   ),
                   const SizedBox(height: 12),
                   TextField(
                     controller: _password,
                     obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Password',
-                      border: OutlineInputBorder(),
-                    ),
+                    decoration: const InputDecoration(labelText: 'Password'),
                   ),
                   const SizedBox(height: 16),
                   FilledButton(
@@ -143,14 +194,9 @@ class _LoginPageState extends State<LoginPage> {
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),
                       child: FilledButton(
-                        onPressed: () => _selectCompany(
-                          Map<String, dynamic>.from(value as Map),
-                        ),
-                        child: Text(
-                          value['display_name']?.toString() ??
-                              value['company_code']?.toString() ??
-                              'Company',
-                        ),
+                        onPressed: () =>
+                            _selectCompany(Map<String, dynamic>.from(value)),
+                        child: Text(companyName(value as Map)),
                       ),
                     ),
                 if (_error != null) ...[
@@ -167,7 +213,8 @@ class _LoginPageState extends State<LoginPage> {
 }
 
 class DashboardPage extends StatefulWidget {
-  const DashboardPage({required this.api, super.key});
+  const DashboardPage({required this.api, required this.name, super.key});
+  final String name;
 
   final LoomStackApi api;
 
@@ -185,26 +232,37 @@ class _DashboardPageState extends State<DashboardPage> {
     _load();
   }
 
+  bool busy = false;
   Future<void> _load() async {
+    if (busy) return;
+    busy = true;
     setState(() => _error = null);
-    try {
-      final mills = await widget.api.getList('mills');
-      final suppliers = await widget.api.getList('suppliers');
-      final customers = await widget.api.getList('customers');
-      final orders = await widget.api.getList('procurement/orders');
-      final inventory = await widget.api.getList('inventory/availability');
-      setState(() {
-        _counts = {
-          'Mills': mills.length,
-          'Suppliers': suppliers.length,
-          'Customers': customers.length,
-          'Purchase orders': orders.length,
-          'Inventory designs': inventory.length,
-        };
-      });
-    } catch (error) {
-      setState(() => _error = error.toString());
+    final values = <String, int>{};
+    var failed = false;
+    for (final entry in const {
+      'Purchase orders': 'procurement/orders',
+      'Stock lines': 'inventory/availability',
+      'Customers': 'customers',
+      'Mills': 'mills',
+      'Suppliers': 'suppliers',
+    }.entries) {
+      if (!mounted) return;
+      try {
+        values[entry.key] =
+            (await widget.api
+                    .getList(entry.value)
+                    .timeout(const Duration(seconds: 12)))
+                .length;
+      } catch (_) {
+        failed = true;
+      }
     }
+    if (mounted)
+      setState(() {
+        _counts = values;
+        busy = false;
+        _error = failed ? 'Some totals are unavailable.' : null;
+      });
   }
 
   @override
@@ -254,97 +312,82 @@ class _DashboardPageState extends State<DashboardPage> {
         'title': 'OCR and document review',
       },
     ];
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('LoomStack dashboard'),
-        actions: [
-          IconButton(onPressed: _load, icon: const Icon(Icons.refresh)),
-          IconButton(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => StorageManagementPage(api: widget.api),
-              ),
-            ),
-            icon: const Icon(Icons.storage),
-          ),
-        ],
-      ),
-      body: RefreshIndicator(
-        onRefresh: _load,
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            if (_error != null)
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    _error!,
-                    style: const TextStyle(color: Colors.red),
-                  ),
-                ),
-              ),
-            Wrap(
-              spacing: 12,
-              runSpacing: 12,
+    void open(String label) {
+      final api = widget.api;
+      if (label == 'Sign out') {
+        api.session = null;
+        Navigator.of(context)
+            .pushAndRemoveUntil(loomRoute(const LoginPage()), (_) => false);
+        return;
+      }
+      if (label == 'More') {
+        showModalBottomSheet<void>(
+          context: context,
+          useSafeArea: true,
+          showDragHandle: true,
+          builder: (sheet) => SafeArea(
+            child: ListView(
+              shrinkWrap: true,
               children: [
-                for (final entry in _counts.entries)
-                  SizedBox(
-                    width: 160,
-                    child: Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${entry.value}',
-                              style: Theme.of(context).textTheme.headlineSmall,
-                            ),
-                            const SizedBox(height: 6),
-                            Text(entry.key),
-                          ],
-                        ),
-                      ),
-                    ),
+                for (final e in StaffHome.modules.entries)
+                  ListTile(
+                    leading: Icon(e.value),
+                    title: Text(e.key),
+                    onTap: () {
+                      Navigator.pop(sheet);
+                      open(e.key);
+                    },
                   ),
               ],
             ),
-            const SizedBox(height: 16),
-            for (final module in modules)
-              ListTile(
-                leading: const Icon(Icons.folder_outlined),
-                title: Text(module['label'] as String),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => module['label'] == 'Sales orders'
-                          ? SalesWorkflowPage(api: widget.api)
-                          : module['label'] == 'Procurement'
-                              ? MobileProcurementPage(api: widget.api)
-                          : module['label'] == 'Receiving'
-                              ? ReceivingWorkflowPage(api: widget.api)
-                              : module['label'] == 'Dispatch'
-                                  ? MobileDispatchPage(api: widget.api)
-                                  : module['label'] == 'OCR'
-                                      ? OcrWorkflowPage(api: widget.api)
-                              : ApiListPage(
-                              api: widget.api,
-                              title: module['title'] as String,
-                              endpoint: module['endpoint'] as String,
-                            ),
-                    ),
-                  );
-                },
-              ),
-          ],
+          ),
+        );
+        return;
+      }
+      Widget list() {
+        final module = modules.firstWhere((m) => m['label'] == label);
+        return ApiListPage(
+          api: api,
+          title: module['title'] as String,
+          endpoint: module['endpoint'] as String,
+        );
+      }
+
+      final screen = switch (label) {
+        'Stock' => ApiListPage(
+          api: api,
+          title: 'Stock',
+          endpoint: 'inventory/availability',
         ),
-      ),
+        'Enquiries' => ApiListPage(
+          api: api,
+          title: 'Enquiries',
+          endpoint: 'internal/sales/enquiries',
+        ),
+        'Storage' => StorageManagementPage(api: api),
+        'Sales orders' => SalesWorkflowPage(api: api),
+        'Procurement' => MobileProcurementPage(api: api),
+        'Receiving' => ReceivingWorkflowPage(api: api),
+        'Dispatch' => MobileDispatchPage(api: api),
+        'OCR' => OcrWorkflowPage(api: api),
+        _ => list(),
+      };
+      Navigator.of(context)
+          .push(loomRoute(Theme(data: Theme.of(context), child: screen)))
+          .then((_) {
+            if (mounted) _load();
+          });
+    }
+
+    return StaffHome(
+      name: widget.name,
+      counts: _counts,
+      open: open,
+      refresh: _load,
+      error: _error,
     );
   }
 }
-
 class MobileProcurementPage extends StatefulWidget {
   const MobileProcurementPage({required this.api, super.key});
   final LoomStackApi api;
@@ -706,14 +749,14 @@ class _SalesWorkflowPageState extends State<SalesWorkflowPage> {
           DropdownButtonFormField<String>(
             initialValue: _customerId,
             decoration: const InputDecoration(labelText: 'Customer'),
-            items: _customers.map((value) { final row = Map<String, dynamic>.from(value as Map); return DropdownMenuItem<String>(value: row['customer_account_id']?.toString(), child: Text(row['display_name']?.toString() ?? 'Customer')); }).toList(),
+            items: _customers.map((value) { final row = Map<String, dynamic>.from(value); return DropdownMenuItem<String>(value: row['customer_account_id']?.toString(), child: Text(row['display_name']?.toString() ?? 'Customer')); }).toList(),
             onChanged: (value) => setState(() => _customerId = value),
           ),
           const SizedBox(height: 12),
           DropdownButtonFormField<String>(
             initialValue: _designId,
             decoration: const InputDecoration(labelText: 'Canonical fabric'),
-            items: _designs.map((value) { final row = Map<String, dynamic>.from(value as Map); return DropdownMenuItem<String>(value: row['design_id']?.toString(), child: Text('${row['design_number'] ?? row['design_name'] ?? 'Fabric'}')); }).toList(),
+            items: _designs.map((value) { final row = Map<String, dynamic>.from(value); return DropdownMenuItem<String>(value: row['design_id']?.toString(), child: Text('${row['design_number'] ?? row['design_name'] ?? 'Fabric'}')); }).toList(),
             onChanged: (value) => setState(() => _designId = value),
           ),
           const SizedBox(height: 12),

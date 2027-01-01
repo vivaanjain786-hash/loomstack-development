@@ -380,11 +380,10 @@ class LoomStorage {
     } finally {
       await recognizer.close();
     }
+  }
 
-    Future<String> sha256File(File file) async {
-      final digest = sha256.convert(await file.readAsBytes());
-      return digest.toString();
-    }
+  Future<String> sha256File(File file) async {
+    return (await sha256.bind(file.openRead()).first).toString();
   }
 
   Future<void> saveOcrResult(
