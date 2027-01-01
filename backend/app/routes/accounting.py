@@ -36,6 +36,94 @@ POLICY_ROLES = {
 }
 
 
+# Canonical ledger endpoints. Legacy posting routes remain disabled until
+# source-document posting is migrated to the same ledger.
+def _canonical_context(capability):
+    context = get_security_context()
+    connection = get_db_connection()
+    allowed = connection.execute(
+        text("SELECT public.accounting_has_capability(:company, :capability)"),
+        {"company": context.company_id, "capability": capability},
+    ).scalar_one()
+    return context, connection, allowed
+
+
+def _denied():
+    return jsonify(error={"code": "FORBIDDEN", "message": "Accounting capability required"}), 403
+
+
+@accounting_bp.get("/accounting/v2/journals")
+@require_internal_company
+def canonical_journals():
+    context, connection, allowed = _canonical_context("READ")
+    if not allowed:
+        return _denied()
+    rows = connection.execute(
+        text("""
+            SELECT journal_id, accounting_date, voucher_type, source_key,
+                   status, narration, created_by, approved_by, posted_by
+            FROM public.journal_entry WHERE company_id=:company
+            ORDER BY accounting_date DESC, journal_id LIMIT 200
+        """),
+        {"company": context.company_id},
+    ).mappings()
+    return jsonify([dict(row) for row in rows])
+
+
+@accounting_bp.post("/accounting/v2/journals/<uuid:journal_id>/<action>")
+@require_internal_company
+def canonical_transition(journal_id, action):
+    transitions = {
+        "submit": ("DRAFT", "SUBMITTED", "DRAFT"),
+        "approve": ("SUBMITTED", "APPROVED", "APPROVE"),
+        "post": ("APPROVED", "POSTED", "POST"),
+    }
+    if action not in transitions:
+        return jsonify(error={"code": "INVALID_ACTION", "message": "Unknown action"}), 400
+    old, new, capability = transitions[action]
+    context, connection, allowed = _canonical_context(capability)
+    if action == "submit" and not allowed:
+        _, _, allowed = _canonical_context("REVERSE")
+    if not allowed:
+        return _denied()
+    row = connection.execute(
+        text("""
+            UPDATE public.journal_entry SET status=:new
+            WHERE company_id=:company AND journal_id=:journal AND status=:old
+            RETURNING journal_id, status
+        """),
+        {"company": context.company_id, "journal": journal_id, "old": old, "new": new},
+    ).mappings().one_or_none()
+    if row is None:
+        return jsonify(error={"code": "INVALID_STATE", "message": "Journal unavailable for transition"}), 409
+    return jsonify(dict(row))
+
+
+@accounting_bp.post("/accounting/v2/journals/<uuid:journal_id>/request-reversal")
+@require_internal_company
+def canonical_reversal(journal_id):
+    from uuid import UUID
+
+    context, connection, allowed = _canonical_context("REVERSE")
+    if not allowed:
+        return _denied()
+    payload = request.get_json(silent=True) or {}
+    try:
+        period = UUID(str(payload.get("period_id")))
+        accounting_date = date.fromisoformat(str(payload.get("accounting_date")))
+        reason = str(payload.get("reason") or "").strip()
+        if not reason:
+            raise ValueError("Missing reason")
+    except (ValueError, TypeError):
+        return jsonify(error={"code": "VALIDATION_ERROR", "message": "Period, date and reason required"}), 400
+    reversal_id = connection.execute(
+        text("SELECT public.request_journal_reversal(:company,:journal,:period,:day,:reason)"),
+        {"company": context.company_id, "journal": journal_id, "period": period,
+         "day": accounting_date, "reason": reason},
+    ).scalar_one()
+    return jsonify({"journal_id": str(reversal_id), "status": "DRAFT"}), 201
+
+
 @accounting_bp.get("/accounting/journals")
 @require_internal_company(permission=("accounting", "read"))
 def list_accounting_journals():
