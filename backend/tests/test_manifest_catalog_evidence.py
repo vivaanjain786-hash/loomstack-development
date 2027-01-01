@@ -8,7 +8,9 @@ from audit_function_bodies import audit_function_bodies  # noqa: E402
 
 
 def source(body: str) -> str:
-    return f"CREATE OR REPLACE FUNCTION public.f(x uuid) RETURNS text AS $$\n{body}\n$$ LANGUAGE sql"
+    return (
+        f"CREATE OR REPLACE FUNCTION public.f(x uuid) RETURNS text AS $\n{body}\n$ LANGUAGE sql"
+    )
 
 
 def live(body: str) -> dict:
