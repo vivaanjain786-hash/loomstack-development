@@ -82,7 +82,30 @@ flutter pub get
 flutter run --dart-define=API_BASE_URL=http://10.0.2.2:5000
 ```
 
-The example uses the Android emulator's host address. For other devices, supply a reachable API URL. Pass `--dart-define=LOOMSTACK_TENANT_ID=<tenant-uuid>` when the environment requires a tenant ID.
+The example uses the Android emulator's host address. On a physical Android phone, use the laptop's current LAN IP and run Flask from `backend/` on a trusted development network:
+
+```sh
+flask --app wsgi run --host=0.0.0.0 --port=5000
+```
+
+Do not enable the Flask debugger on a LAN-facing server. Keep inbound access limited to your private development network. Check `http://<laptop-ip>:5000/api/v1/health/live` from the phone's browser, then `/api/v1/health/ready` to check the database separately. Verify the laptop IP and Wi-Fi/firewall if liveness fails.
+
+Then run or build from `mobile/`, replacing the example IP with the actual laptop IP:
+
+```sh
+flutter run --debug --dart-define=API_BASE_URL=http://192.168.0.104:5000
+flutter build apk --debug --dart-define=API_BASE_URL=http://192.168.0.104:5000
+```
+
+A rebuild is required when changing `API_BASE_URL`. Non-debug builds require an explicit HTTPS URL; do not ship a local IP or credentials in a release APK:
+
+```sh
+flutter build apk --release --dart-define=API_BASE_URL=https://api.example.com
+```
+
+The repository does not currently include the generated `mobile/android/` project. See [Android networking setup](mobile/ANDROID_NETWORKING.md) for the local manifest changes and diagnostics. If running Gunicorn in Docker, it listens on container port 8000; publish the desired host port explicitly (e.g. 5000:8000 for local testing).
+
+Pass `--dart-define=LOOMSTACK_TENANT_ID=<tenant-uuid>` when the environment requires a tenant ID. No database migration or tenant security changes are needed for a socket connectivity failure.
 
 ## Checks
 

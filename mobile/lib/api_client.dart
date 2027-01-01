@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -5,10 +6,54 @@ import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
+/// Resolve the build-time API URL; only debug builds may use local HTTP.
+String resolveApiBaseUrl(String configured, {required bool debug}) {
+  final value = configured.trim();
+  final candidate = value.isEmpty && debug ? 'http://10.0.2.2:5000' : value;
+  final uri = Uri.tryParse(candidate);
+  if (uri == null ||
+      !uri.hasAuthority ||
+      uri.host.isEmpty ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasQuery ||
+      uri.hasFragment ||
+      (uri.hasPort && (uri.port < 1 || uri.port > 65535))) {
+    throw const FormatException('Configure a valid API_BASE_URL.');
+  }
+  if (!debug && uri.scheme != 'https') {
+    throw const FormatException('HTTPS API_BASE_URL is required outside debug builds.');
+  }
+  return uri.toString().replaceFirst(RegExp(r'/+$'), '');
+}
+
 class LoomStackApi {
-  LoomStackApi({required this.baseUrl});
+  LoomStackApi({
+    required this.baseUrl,
+    http.Client Function()? clientFactory,
+    this.loginTimeout = const Duration(seconds: 15),
+    this.requestTimeout = const Duration(seconds: 30),
+  }) : _clientFactory = clientFactory ?? http.Client.new;
 
   final String baseUrl;
+  final http.Client Function() _clientFactory;
+  final Duration loginTimeout;
+  final Duration requestTimeout;
+
+  // Request-scoped clients close even on timeout. Preserve transport errors
+  // separately from HTTP errors for the existing offline draft workflows.
+  Future<http.Response> _request(
+    Future<http.Response> Function(http.Client) send, {
+    required Duration timeout,
+  }) async {
+    final client = _clientFactory();
+    try {
+      return await send(client).timeout(timeout);
+    } finally {
+      client.close();
+    }
+  }
+
   String? session;
   String? companyId;
   String? tenantId;
@@ -30,32 +75,52 @@ class LoomStackApi {
     required String password,
     String principalType = "internal",
   }) async {
-    final response = await http.post(
-      Uri.parse("$baseUrl/api/v1/auth/login"),
-      headers: const {"Content-Type": "application/json"},
-      body: jsonEncode({
-        "email": email,
-        "password": password,
-        "principal_type": principalType,
-      }),
+    final response = await _request(
+      (client) async {
+        final request = http.Request(
+          'POST', Uri.parse("$baseUrl/api/v1/auth/login"),
+        )
+          ..followRedirects = false
+          ..headers['Content-Type'] = 'application/json'
+          ..body = jsonEncode({
+            "email": email,
+            "password": password,
+            "principal_type": principalType,
+          });
+        return http.Response.fromStream(await client.send(request));
+      },
+      timeout: loginTimeout,
     );
-    final data = _decode(response);
-    if (response.statusCode >= 400) {
-      throw ApiException(
-        data["error"] is Map
-            ? data["error"]["message"]?.toString() ?? "Login failed"
-            : "Login failed",
-        response.statusCode,
-      );
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw ApiException(_message(_decode(response)), response.statusCode);
     }
-    session = data["session"]?.toString();
+    final data = jsonDecode(utf8.decode(response.bodyBytes));
+    if (data is! Map<String, dynamic>) {
+      throw const FormatException('Invalid login response.');
+    }
+    final token = data['session'];
+    final companies = data['companies'];
+    if (token is! String ||
+        token.trim().isEmpty ||
+        companies is! List ||
+        companies.isEmpty ||
+        companies.any((company) =>
+            company is! Map ||
+            company['company_id'] is! String ||
+            (company['company_id'] as String).trim().isEmpty)) {
+      throw const FormatException('Invalid login response.');
+    }
+    session = token;
     return data;
   }
 
   Future<List<dynamic>> getList(String path) async {
-    final response = await http.get(
-      Uri.parse("$baseUrl/api/v1/$path"),
-      headers: _headers,
+    final response = await _request(
+      (client) => client.get(
+        Uri.parse("$baseUrl/api/v1/$path"),
+        headers: _headers,
+      ),
+      timeout: requestTimeout,
     );
     if (response.statusCode >= 400) {
       final data = _decode(response);
@@ -70,9 +135,12 @@ class LoomStackApi {
   }
 
   Future<Map<String, dynamic>> getMap(String path) async {
-    final response = await http.get(
-      Uri.parse("$baseUrl/api/v1/$path"),
-      headers: _headers,
+    final response = await _request(
+      (client) => client.get(
+        Uri.parse("$baseUrl/api/v1/$path"),
+        headers: _headers,
+      ),
+      timeout: requestTimeout,
     );
     final data = _decode(response);
     if (response.statusCode >= 400) {
@@ -85,13 +153,17 @@ class LoomStackApi {
     String path,
     Map<String, dynamic> body, {
     String? idempotencyKey,
+    Duration? timeout,
   }) async {
     final headers = Map<String, String>.from(_headers);
     if (idempotencyKey != null) headers['Idempotency-Key'] = idempotencyKey;
-    final response = await http.post(
-      Uri.parse("$baseUrl/api/v1/$path"),
-      headers: headers,
-      body: jsonEncode(body),
+    final response = await _request(
+      (client) => client.post(
+        Uri.parse("$baseUrl/api/v1/$path"),
+        headers: headers,
+        body: jsonEncode(body),
+      ),
+      timeout: timeout ?? requestTimeout,
     );
     final data = _decode(response);
     if (response.statusCode >= 400) {
@@ -217,6 +289,7 @@ class LoomStackApi {
         if (brand != null) 'brand': brand,
         if (barcodeRaw != null) 'barcode_raw': barcodeRaw,
       },
+      timeout: const Duration(minutes: 2),
     );
   }
 
@@ -260,4 +333,24 @@ class ApiException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// Safe user-facing login messages; never show raw exceptions or URLs.
+String loginErrorMessage(Object error) {
+  if (error is TimeoutException) {
+    return 'Connection timed out. Please try again.';
+  }
+  if (error is SocketException || error is http.ClientException) {
+    return 'Unable to connect to the server. Check your connection and try again.';
+  }
+  if (error is ApiException) {
+    if (error.statusCode == 400) return 'Check your email and password and try again.';
+    if (error.statusCode == 401) return 'Invalid email or password.';
+    if (error.statusCode == 403) return 'No active company access is available.';
+    if (error.statusCode == 429) return 'Too many attempts. Please try again later.';
+    if (error.statusCode >= 500) return 'Server temporarily unavailable. Please try again.';
+    return 'Unable to sign in. Please try again.';
+  }
+  if (error is FormatException) return 'Unexpected server response. Please try again.';
+  return 'Unable to sign in. Please try again.';
 }

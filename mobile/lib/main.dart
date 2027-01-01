@@ -2,6 +2,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 import 'package:image_picker/image_picker.dart';
@@ -31,7 +32,9 @@ class LoomStackApp extends StatelessWidget {
 }
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
+  const LoginPage({super.key, this.api});
+
+  final LoomStackApi? api;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -41,6 +44,7 @@ class _LoginPageState extends State<LoginPage> {
   final _email = TextEditingController();
   final _password = TextEditingController();
   late final LoomStackApi _api;
+  bool _configured = false;
   List<dynamic> _companies = [];
   bool _loading = false;
   String? _error;
@@ -48,11 +52,18 @@ class _LoginPageState extends State<LoginPage> {
   @override
   void initState() {
     super.initState();
-    const baseUrl = String.fromEnvironment(
-      'API_BASE_URL',
-      defaultValue: 'http://10.0.2.2:5000',
-    );
-    _api = LoomStackApi(baseUrl: baseUrl);
+    try {
+      _api = widget.api ??
+          LoomStackApi(
+            baseUrl: resolveApiBaseUrl(
+              const String.fromEnvironment('API_BASE_URL'),
+              debug: kDebugMode,
+            ),
+          );
+      _configured = true;
+    } on FormatException {
+      _error = 'Server configuration is invalid. Contact your administrator.';
+    }
   }
 
   @override
@@ -63,6 +74,11 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   Future<void> _login() async {
+    if (!_configured || _loading) return;
+    if (_email.text.trim().isEmpty || _password.text.isEmpty) {
+      setState(() => _error = 'Email and password are required.');
+      return;
+    }
     setState(() {
       _loading = true;
       _error = null;
@@ -72,13 +88,12 @@ class _LoginPageState extends State<LoginPage> {
         email: _email.text.trim(),
         password: _password.text,
       );
+      if (!mounted) return;
       setState(() {
-        _companies = data['companies'] is List
-            ? List<dynamic>.from(data['companies'] as List)
-            : <dynamic>[];
+        _companies = List<dynamic>.from(data['companies'] as List);
       });
     } catch (error) {
-      setState(() => _error = error.toString());
+      if (mounted) setState(() => _error = loginErrorMessage(error));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -135,7 +150,7 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   const SizedBox(height: 16),
                   FilledButton(
-                    onPressed: _loading ? null : _login,
+                    onPressed: _loading || !_configured ? null : _login,
                     child: Text(_loading ? 'Signing in…' : 'Sign in'),
                   ),
                 ] else
