@@ -1,0 +1,11 @@
+BEGIN;
+CREATE POLICY accounting_config_insert ON public.account_group FOR INSERT TO loomstack_app WITH CHECK (public.accounting_has_capability(company_id,'CONFIGURE')); GRANT INSERT ON public.account_group TO loomstack_app;
+CREATE POLICY accounting_config_insert ON public.ledger_account FOR INSERT TO loomstack_app WITH CHECK (public.accounting_has_capability(company_id,'CONFIGURE')); GRANT INSERT ON public.ledger_account TO loomstack_app;
+CREATE POLICY accounting_config_insert ON public.financial_year FOR INSERT TO loomstack_app WITH CHECK (public.accounting_has_capability(company_id,'CONFIGURE')); GRANT INSERT ON public.financial_year TO loomstack_app;
+CREATE POLICY accounting_config_insert ON public.accounting_period FOR INSERT TO loomstack_app WITH CHECK (public.accounting_has_capability(company_id,'CONFIGURE')); GRANT INSERT ON public.accounting_period TO loomstack_app;
+CREATE POLICY accounting_config_insert ON public.cash_bank_account FOR INSERT TO loomstack_app WITH CHECK (public.accounting_has_capability(company_id,'CONFIGURE')); GRANT INSERT ON public.cash_bank_account TO loomstack_app;
+CREATE POLICY accounting_reconcile_insert ON public.bank_statement_import FOR INSERT TO loomstack_app WITH CHECK (public.accounting_has_capability(company_id,'RECONCILE')); GRANT INSERT ON public.bank_statement_import TO loomstack_app;
+CREATE POLICY accounting_reconcile_insert ON public.bank_statement_line FOR INSERT TO loomstack_app WITH CHECK (public.accounting_has_capability(company_id,'RECONCILE')); GRANT INSERT ON public.bank_statement_line TO loomstack_app;
+CREATE POLICY accounting_reconcile_insert ON public.bank_reconciliation_match FOR INSERT TO loomstack_app WITH CHECK (public.accounting_has_capability(company_id,'RECONCILE')); GRANT INSERT ON public.bank_reconciliation_match TO loomstack_app;
+CREATE POLICY accounting_reverse_insert ON public.journal_reversal_link FOR INSERT TO loomstack_app WITH CHECK (public.accounting_has_capability(company_id,'REVERSE') AND authorized_by=nullif(current_setting('loomstack.user_id',true),'')::uuid); GRANT INSERT ON public.journal_reversal_link TO loomstack_app;
+COMMIT;
