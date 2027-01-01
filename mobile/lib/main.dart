@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'accounting_screens.dart';
 import 'api_client.dart';
+import 'portal_onboarding_screens.dart';
 import 'storage_service.dart';
 
 void main() {
@@ -24,6 +26,8 @@ class LoomStackApp extends StatelessWidget {
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF243B53)),
         useMaterial3: true,
+        scaffoldBackgroundColor: const Color(0xFFF5F7FA),
+        inputDecorationTheme: const InputDecorationTheme(filled: true, border: OutlineInputBorder()),
       ),
       home: const LoginPage(),
     );
@@ -72,13 +76,15 @@ class _LoginPageState extends State<LoginPage> {
         email: _email.text.trim(),
         password: _password.text,
       );
+      if (!mounted) return;
+      _password.clear();
       setState(() {
         _companies = data['companies'] is List
             ? List<dynamic>.from(data['companies'] as List)
             : <dynamic>[];
       });
     } catch (error) {
-      setState(() => _error = error.toString());
+      if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -86,12 +92,12 @@ class _LoginPageState extends State<LoginPage> {
 
   void _selectCompany(Map<String, dynamic> company) {
     _api.companyId = company['company_id']?.toString();
-    _api.tenantId = const String.fromEnvironment(
+    _api.tenantId = company['tenant_id']?.toString() ?? const String.fromEnvironment(
       'LOOMSTACK_TENANT_ID',
       defaultValue: '',
     );
     if (_api.tenantId?.isEmpty ?? true) {
-      _api.tenantId = _api.companyId;
+      _api.tenantId = null;
     }
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(builder: (_) => DashboardPage(api: _api)),
@@ -137,6 +143,17 @@ class _LoginPageState extends State<LoginPage> {
                   FilledButton(
                     onPressed: _loading ? null : _login,
                     child: Text(_loading ? 'Signing in…' : 'Sign in'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextButton(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => CustomerPortalOnboardingPage(api: _api),
+                        ),
+                      );
+                    },
+                    child: const Text('Customer portal onboarding / claim'),
                   ),
                 ] else
                   for (final value in _companies)
@@ -193,6 +210,7 @@ class _DashboardPageState extends State<DashboardPage> {
       final customers = await widget.api.getList('customers');
       final orders = await widget.api.getList('procurement/orders');
       final inventory = await widget.api.getList('inventory/availability');
+      if (!mounted) return;
       setState(() {
         _counts = {
           'Mills': mills.length,
@@ -210,6 +228,9 @@ class _DashboardPageState extends State<DashboardPage> {
   @override
   Widget build(BuildContext context) {
     final modules = <Map<String, dynamic>>[
+      {'label': 'Accounting hub', 'endpoint': 'accounting/v2/capabilities', 'title': 'Accounting'},
+      {'label': 'Chart of accounts', 'endpoint': 'accounting/v2/accounts', 'title': 'Chart of accounts'},
+      {'label': 'Accounting journals', 'endpoint': 'accounting/v2/journals', 'title': 'Accounting journals'},
       {'label': 'Customers', 'endpoint': 'customers', 'title': 'Customers'},
       {'label': 'Suppliers', 'endpoint': 'suppliers', 'title': 'Suppliers'},
       {'label': 'Mills', 'endpoint': 'mills', 'title': 'Mills'},
@@ -260,6 +281,17 @@ class _DashboardPageState extends State<DashboardPage> {
         actions: [
           IconButton(onPressed: _load, icon: const Icon(Icons.refresh)),
           IconButton(
+            tooltip: 'Sign out',
+            icon: const Icon(Icons.logout),
+            onPressed: () {
+              widget.api.clearSession();
+              Navigator.of(context).pushAndRemoveUntil(
+                MaterialPageRoute(builder: (_) => const LoginPage()),
+                (_) => false,
+              );
+            },
+          ),
+          IconButton(
             onPressed: () => Navigator.of(context).push(
               MaterialPageRoute(
                 builder: (_) => StorageManagementPage(api: widget.api),
@@ -284,6 +316,24 @@ class _DashboardPageState extends State<DashboardPage> {
                   ),
                 ),
               ),
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(colors: [Color(0xFF243B53), Color(0xFF147D92)]),
+                borderRadius: BorderRadius.circular(24),
+              ),
+              child: const Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.dashboard_outlined, color: Colors.white, size: 32),
+                  SizedBox(height: 12),
+                  Text('Your textile workspace', style: TextStyle(color: Colors.white, fontSize: 25, fontWeight: FontWeight.bold)),
+                  SizedBox(height: 8),
+                  Text('Manage operations, inventory and accounts', style: TextStyle(color: Colors.white70)),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
             Wrap(
               spacing: 12,
               runSpacing: 12,
@@ -319,7 +369,9 @@ class _DashboardPageState extends State<DashboardPage> {
                 onTap: () {
                   Navigator.of(context).push(
                     MaterialPageRoute(
-                      builder: (_) => module['label'] == 'Sales orders'
+                      builder: (_) => module['label'] == 'Accounting hub'
+                          ? MobileAccountingHubPage(api: widget.api)
+                          : module['label'] == 'Sales orders'
                           ? SalesWorkflowPage(api: widget.api)
                           : module['label'] == 'Procurement'
                               ? MobileProcurementPage(api: widget.api)
@@ -1188,6 +1240,7 @@ class _ApiListPageState extends State<ApiListPage> {
     });
     try {
       final rows = await widget.api.getList(widget.endpoint);
+      if (!mounted) return;
       setState(() {
         _rows = rows;
         _filtered = rows;
@@ -1315,9 +1368,9 @@ class _ApiListPageState extends State<ApiListPage> {
                   decoration: const InputDecoration(labelText: 'Unit type'),
                   items: const [
                     DropdownMenuItem(
-                        value: 'TAKA', child: Text('Taka (1.6 metres)')),
+                        value: 'TAKA', child: Text('Taka')),
                     DropdownMenuItem(
-                        value: 'ROLL', child: Text('Roll (2.5 metres)'))
+                        value: 'ROLL', child: Text('Roll'))
                   ],
                   onChanged: (value) => unitType = value ?? 'TAKA',
                 ),

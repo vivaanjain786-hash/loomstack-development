@@ -33,10 +33,10 @@ export async function POST(request: NextRequest) {
       { path: "/" },
     );
   }
-  response.cookies.set(
-    "loomstack_tenant_id",
-    process.env.LOOMSTACK_TENANT_ID ?? String(company?.company_id ?? ""),
-    { path: "/" },
-  );
+  const tenantId =
+    company?.tenant_id ?? process.env.LOOMSTACK_TENANT_ID ?? "";
+  if (tenantId) {
+    response.cookies.set("loomstack_tenant_id", String(tenantId), { path: "/" });
+  }
   return response;
 }

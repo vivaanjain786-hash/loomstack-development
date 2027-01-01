@@ -42,6 +42,7 @@ def register_security(app: Flask) -> None:
             "catalogue.public_categories",
             "catalogue.public_settings",
             "catalogue.public_submit_enquiry",
+            "catalogue.public_catalogue_image",
         }:
             return
         if request.endpoint is None:
@@ -244,11 +245,72 @@ def _has_permission(
     )
 
 
+def _enforce_customer_onboarding_complete(
+    connection: Connection,
+    user_id: UUID,
+    customer_account_id: UUID,
+) -> None:
+    row = (
+        connection.execute(
+            text(
+                """
+                SELECT
+                  membership.onboarding_status,
+                  membership.mfa_required,
+                  membership.mfa_verified_at,
+                  usr.email_verified_at,
+                  usr.phone_verified_at,
+                  contact.email AS primary_email,
+                  contact.phone AS primary_phone
+                FROM public.customer_portal_membership AS membership
+                JOIN public.app_user AS usr
+                  ON usr.user_id = membership.user_id
+                LEFT JOIN LATERAL (
+                  SELECT c.email, c.phone
+                  FROM public.customer_contact AS c
+                  WHERE c.customer_account_id = membership.customer_account_id
+                    AND c.is_primary = TRUE
+                    AND c.email IS NOT NULL
+                    AND c.phone IS NOT NULL
+                  ORDER BY c.contact_id
+                  LIMIT 1
+                ) AS contact ON TRUE
+                WHERE membership.user_id = :user_id
+                  AND membership.customer_account_id = :customer_account_id
+                  AND membership.status = 'ACTIVE'
+                  AND membership.revoked_at IS NULL
+                """
+            ),
+            {"user_id": user_id, "customer_account_id": customer_account_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is None:
+        abort(403, description="Customer portal membership is inactive or missing.")
+    if (
+        row["onboarding_status"] != "COMPLETE"
+        or not row["primary_email"]
+        or not row["primary_phone"]
+        or row["email_verified_at"] is None
+        or row["phone_verified_at"] is None
+        or (bool(row["mfa_required"]) and row["mfa_verified_at"] is None)
+    ):
+        abort(
+            403,
+            description=(
+                "Customer portal onboarding incomplete: valid email, primary mobile number, "
+                "verification, and MFA are required before portal access."
+            ),
+        )
+
+
 def _run_in_context[ViewFunction: Callable[..., Any]](
     view_function: ViewFunction,
     *,
     principal_type: str,
     permission: tuple[str, str] | None = None,
+    allow_incomplete_onboarding: bool = False,
 ) -> ViewFunction:
     @wraps(view_function)
     def wrapped(*args: Any, **kwargs: Any) -> Any:
@@ -346,6 +408,15 @@ def _run_in_context[ViewFunction: Callable[..., Any]](
             ):
                 abort(403, description="The user lacks the required permission.")
 
+            if (
+                principal_type == "customer"
+                and not allow_incomplete_onboarding
+                and current_app.config.get("ENFORCE_CUSTOMER_ONBOARDING", True)
+            ):
+                _enforce_customer_onboarding_complete(
+                    connection, user_id, cast(UUID, customer_account_id)
+                )
+
             response = current_app.make_response(view_function(*args, **kwargs))
             if response.is_streamed:
                 abort(500, description="Protected API routes cannot return streamed responses.")
@@ -381,9 +452,20 @@ def require_internal_company[ViewFunction: Callable[..., Any]](
 
 
 def require_customer_portal[ViewFunction: Callable[..., Any]](
-    view_function: ViewFunction,
-) -> ViewFunction:
-    return _run_in_context(view_function, principal_type="customer")
+    view_function: ViewFunction | None = None,
+    *,
+    allow_incomplete_onboarding: bool = False,
+) -> ViewFunction | Callable[[ViewFunction], ViewFunction]:
+    def decorate(function: ViewFunction) -> ViewFunction:
+        return _run_in_context(
+            function,
+            principal_type="customer",
+            allow_incomplete_onboarding=allow_incomplete_onboarding,
+        )
+
+    if view_function is None:
+        return decorate
+    return decorate(view_function)
 
 
 def require_super_administrator[ViewFunction: Callable[..., Any]](

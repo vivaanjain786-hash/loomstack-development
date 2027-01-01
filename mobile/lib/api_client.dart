@@ -14,6 +14,13 @@ class LoomStackApi {
   String? tenantId;
   String? customerAccountId;
 
+  void clearSession() {
+    session = null;
+    companyId = null;
+    tenantId = null;
+    customerAccountId = null;
+  }
+
   Map<String, String> get _headers {
     final headers = <String, String>{"Content-Type": "application/json"};
     if (session != null) headers["Authorization"] = "Bearer $session";
@@ -63,9 +70,10 @@ class LoomStackApi {
     }
     try {
       final data = jsonDecode(response.body);
-      return data is List ? data : <dynamic>[];
+      if (data is List) return data;
+      throw const FormatException('Expected list');
     } catch (_) {
-      return <dynamic>[];
+      throw ApiException('Invalid server list response', 502);
     }
   }
 

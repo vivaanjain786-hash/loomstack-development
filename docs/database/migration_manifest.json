@@ -1,0 +1,698 @@
+{
+  "manifest_version": 1,
+  "description": "Explicit dependency-ordered LoomStack SQL migration manifest. Do NOT execute SQL files alphabetically.",
+  "legacy_ledger_rows_preserved": [
+    "0001_db01_foundation",
+    "0002_db01_integrity_and_permissions",
+    "0003_db02_to_db09_core",
+    "0004_db02_db09_integrity_hardening"
+  ],
+  "non_executable_files": [
+    "docs/database/production_readiness_checks.sql",
+    "docs/database/test_journal_lifecycle.sql"
+  ],
+  "migrations": [
+    {
+      "migration_id": "20261226_signed_context_customer_rls",
+      "path": "backend/migrations/drafts/20261226_signed_context_customer_rls.sql",
+      "sha256": "cf581314d16f6a423531486fbf501c7248e2f67825b0bb9139f7d9249922a756",
+      "depends_on": [],
+      "category": "security",
+      "mode": "record-existing",
+      "description": "Signed transaction context verifier and customer account RLS",
+      "replaces_functions": [
+        "loomstack_context_is_valid"
+      ],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20261226_signed_context_tenant_write_scope",
+      "path": "backend/migrations/drafts/20261226_signed_context_tenant_write_scope.sql",
+      "sha256": "5d0d5f4e376ee3a3a5d327a26e3935b883a316123b192b2feebc247f0deb57cf",
+      "depends_on": [
+        "20261226_signed_context_customer_rls"
+      ],
+      "category": "security",
+      "mode": "apply",
+      "description": "Require active tenant membership for customer account writes",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_accounting_access",
+      "path": "docs/database/20270101_accounting_access.sql",
+      "sha256": "c5a3b4ba0663c0a99520d74159b757910fc59b5ba0156d7e5a400c19abfb3c5b",
+      "depends_on": [
+        "20261226_signed_context_customer_rls"
+      ],
+      "category": "accounting-core",
+      "mode": "apply",
+      "description": "Accounting access grant table",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_accounting_role_templates",
+      "path": "docs/database/20270101_accounting_role_templates.sql",
+      "sha256": "f378252f4b99b4439fe023e8475937001d4e62a34b2d713d1df323718126b507",
+      "depends_on": [],
+      "category": "accounting-core",
+      "mode": "apply",
+      "description": "Accounting role capability templates",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_accounting_capability",
+      "path": "docs/database/20270101_accounting_capability.sql",
+      "sha256": "c1202138dac934bd16b55c3568df6373646be9ef24dd638859767fb0b68b9b6f",
+      "depends_on": [
+        "20261226_signed_context_customer_rls",
+        "20270101_accounting_access"
+      ],
+      "category": "accounting-core",
+      "mode": "apply",
+      "description": "accounting_has_capability helper function",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_accounting_foundation",
+      "path": "docs/database/20270101_accounting_foundation.sql",
+      "sha256": "c4b12a1c1a08ca40205a667bd4f3ef2a99c5691c48ded4b55fc31eb5b6175a2d",
+      "depends_on": [
+        "20270101_accounting_capability"
+      ],
+      "category": "accounting-core",
+      "mode": "apply",
+      "description": "Account groups, ledger accounts, financial years, periods, journals",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_accounting_calendar_guards",
+      "path": "docs/database/20270101_accounting_calendar_guards.sql",
+      "sha256": "a1f06c62f9999c7928cc153ff09e322d24f2b9af315442ae5339746b3ed33cf8",
+      "depends_on": [
+        "20270101_accounting_foundation"
+      ],
+      "category": "accounting-guards",
+      "mode": "apply",
+      "description": "Financial year and accounting period overlap/bounds guards",
+      "replaces_functions": [],
+      "creates_triggers": [
+        "guard_accounting_period_bounds",
+        "guard_financial_year_bounds"
+      ]
+    },
+    {
+      "migration_id": "20270101_subledger_bank",
+      "path": "docs/database/20270101_subledger_bank.sql",
+      "sha256": "ada4a25df9a39ac433bca89b4074ac2ef050c4d8baf05619ea5fa12f648ea2c8",
+      "depends_on": [
+        "20270101_accounting_foundation"
+      ],
+      "category": "accounting-core",
+      "mode": "apply",
+      "description": "AR/AP subledger and bank reconciliation tables",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_allocations_reversals",
+      "path": "docs/database/20270101_allocations_reversals.sql",
+      "sha256": "5f9037861954ac79894fe0336893aa651e3bc7f1cb2e8b87db603fd8a606427c",
+      "depends_on": [
+        "20270101_subledger_bank"
+      ],
+      "category": "accounting-core",
+      "mode": "apply",
+      "description": "Receivable/payable allocations and reversal links",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_accounting_read_rls",
+      "path": "docs/database/20270101_accounting_read_rls.sql",
+      "sha256": "53e7132ed753356d2285da671d23c3aba2b27ce00ad833041db953b33b925115",
+      "depends_on": [
+        "20270101_accounting_capability",
+        "20270101_allocations_reversals"
+      ],
+      "category": "accounting-rls",
+      "mode": "apply",
+      "description": "Read RLS policies for canonical accounting tables",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_accounting_write_rls",
+      "path": "docs/database/20270101_accounting_write_rls.sql",
+      "sha256": "1d0c91d67c6160161fc39cfdf01cff5cd0ffb2ed1bc7155d583e05e6333f6f01",
+      "depends_on": [
+        "20270101_accounting_capability",
+        "20270101_accounting_foundation"
+      ],
+      "category": "accounting-rls",
+      "mode": "apply",
+      "description": "Write RLS policies for journal lifecycle",
+      "replaces_functions": [],
+      "creates_triggers": [
+        "guard_runtime_journal_transition"
+      ]
+    },
+    {
+      "migration_id": "20270101_accounting_specialist_rls",
+      "path": "docs/database/20270101_accounting_specialist_rls.sql",
+      "sha256": "785bcd762e04072d87fc7f0670cfb83aee02602f2b17cf37713bbe313c536d94",
+      "depends_on": [
+        "20270101_accounting_capability",
+        "20270101_subledger_bank"
+      ],
+      "category": "accounting-rls",
+      "mode": "apply",
+      "description": "Specialist RLS policies for accounting configuration and bank recon",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_accounting_config_updates",
+      "path": "docs/database/20270101_accounting_config_updates.sql",
+      "sha256": "5afde02c237b631e9bacc8edb1c5e2feabd67ea8a3feebc090891cf40a7cb75d",
+      "depends_on": [
+        "20270101_accounting_capability",
+        "20270101_subledger_bank"
+      ],
+      "category": "accounting-rls",
+      "mode": "apply",
+      "description": "Update RLS policies for ledger accounts, groups, and bank accounts",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_accounting_source_queue",
+      "path": "docs/database/20270101_accounting_source_queue.sql",
+      "sha256": "f7df3c7ae7b24cdff2b3090dacb74bc436828260e52840a35e51c6e9b8258ef5",
+      "depends_on": [
+        "20270101_accounting_capability",
+        "20270101_accounting_foundation"
+      ],
+      "category": "accounting-core",
+      "mode": "apply",
+      "description": "Canonical source queue and source-to-ledger account mapping tables",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_allocation_guards",
+      "path": "docs/database/20270101_allocation_guards.sql",
+      "sha256": "0e39b0c6706b0f0500530917d65a717afbef552a1e59c21fb33590e19ae72316",
+      "depends_on": [
+        "20270101_allocations_reversals"
+      ],
+      "category": "accounting-guards",
+      "mode": "apply",
+      "description": "Allocation immutability and overpayment triggers",
+      "replaces_functions": [],
+      "creates_triggers": [
+        "guard_payable_allocation",
+        "guard_receivable_allocation"
+      ]
+    },
+    {
+      "migration_id": "20270101_atomic_invoice_subledger",
+      "path": "docs/database/20270101_atomic_invoice_subledger.sql",
+      "sha256": "693fac59a86684e6ae8cd02b8e8c04d35e27eb89210d2a53b97c168422131ac4",
+      "depends_on": [
+        "20270101_accounting_source_queue",
+        "20270101_subledger_bank"
+      ],
+      "category": "accounting-triggers",
+      "mode": "apply",
+      "description": "Subledger creation trigger on journal post",
+      "replaces_functions": [],
+      "creates_triggers": [
+        "create_invoice_subledger_on_post"
+      ]
+    },
+    {
+      "migration_id": "20270101_atomic_reversal_link",
+      "path": "docs/database/20270101_atomic_reversal_link.sql",
+      "sha256": "b981d70eea484aaaf41268f466f5fb2644c420099a0412aa29c1f609663ab7d4",
+      "depends_on": [
+        "20270101_allocations_reversals"
+      ],
+      "category": "accounting-triggers",
+      "mode": "apply",
+      "description": "Link posted reversal journals atomically",
+      "replaces_functions": [],
+      "creates_triggers": [
+        "link_posted_reversal"
+      ]
+    },
+    {
+      "migration_id": "20270101_child_rls",
+      "path": "docs/database/20270101_child_rls.sql",
+      "sha256": "99d98ce111042906a7a63e6c97a716ec3a4df8181f4292e084b8a8906f61b2e7",
+      "depends_on": [
+        "20261226_signed_context_customer_rls"
+      ],
+      "category": "operational-rls",
+      "mode": "apply",
+      "description": "Parent-scoped RLS for operational line tables",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_additional_child_rls",
+      "path": "docs/database/20270101_additional_child_rls.sql",
+      "sha256": "77695d090ca83eace9ccb6e26b60814f522c5566dc6f815c80f967e8e0827602",
+      "depends_on": [
+        "20261226_signed_context_customer_rls"
+      ],
+      "category": "operational-rls",
+      "mode": "apply",
+      "description": "Parent-scoped RLS for additional child tables",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_ledger_rbac_outbox",
+      "path": "docs/database/20270101_ledger_rbac_outbox.sql",
+      "sha256": "4fade792e001126f4b0a83d832b2cdaa7375548da3d05fa39174426eb6528c3b",
+      "depends_on": [
+        "20261226_signed_context_customer_rls"
+      ],
+      "category": "operational-rls",
+      "mode": "apply",
+      "description": "Outbox message parent-scoped RLS",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_journal_guards",
+      "path": "docs/database/20270101_journal_guards.sql",
+      "sha256": "055ab2abe067e0b475479d3149d9a164bf5bd7c4a834eb009a89fd3777fa0118",
+      "depends_on": [
+        "20270101_accounting_foundation"
+      ],
+      "category": "accounting-guards",
+      "mode": "apply",
+      "description": "Journal header and line immutability/balance guards",
+      "replaces_functions": [],
+      "creates_triggers": [
+        "guard_journal_header",
+        "guard_journal_line"
+      ]
+    },
+    {
+      "migration_id": "20270101_journal_period_lock_fix",
+      "path": "docs/database/20270101_journal_period_lock_fix.sql",
+      "sha256": "0af1c2ffb39da018bd3251e33b81b891259d29e486932fafaeea74f55d90fb29",
+      "depends_on": [
+        "20270101_journal_guards"
+      ],
+      "category": "accounting-guards",
+      "mode": "apply",
+      "description": "Period lock fix for journal posting",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_maker_checker",
+      "path": "docs/database/20270101_maker_checker.sql",
+      "sha256": "b97efccb83841ce3bc2b6ab7c0d37bda2ae8731ffbe12fd28010d2abb36b46bc",
+      "depends_on": [
+        "20270101_accounting_foundation",
+        "20270101_accounting_capability"
+      ],
+      "category": "accounting-guards",
+      "mode": "apply",
+      "description": "Independent maker-checker enforcement trigger",
+      "replaces_functions": [],
+      "creates_triggers": [
+        "zz_journal_maker_checker"
+      ]
+    },
+    {
+      "migration_id": "20270101_reconciliation_guards",
+      "path": "docs/database/20270101_reconciliation_guards.sql",
+      "sha256": "3e9e436b9bd4430e048bb8c6aa0ee64fc00d386ff827b407c1afb1a827039552",
+      "depends_on": [
+        "20270101_allocations_reversals",
+        "20270101_subledger_bank"
+      ],
+      "category": "accounting-guards",
+      "mode": "apply",
+      "description": "Bank reconciliation match and reversal link guards",
+      "replaces_functions": [],
+      "creates_triggers": [
+        "guard_bank_match",
+        "guard_reversal_link"
+      ]
+    },
+    {
+      "migration_id": "20270101_reconciliation_lock_privileges",
+      "path": "docs/database/20270101_reconciliation_lock_privileges.sql",
+      "sha256": "3fee7b05f10db16ef8ce4fbe44c4082b9227b36c0355a8775532c9d0cea4a643",
+      "depends_on": [
+        "20270101_allocation_guards",
+        "20270101_reconciliation_guards"
+      ],
+      "category": "accounting-guards",
+      "mode": "apply",
+      "description": "Lock privileges for reconciliation/allocation guard functions",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_reversal_line_immutability",
+      "path": "docs/database/20270101_reversal_line_immutability.sql",
+      "sha256": "0f716f09241ec133a8ada1459c1a2e63b597d954942ef0cb51f0dd5bce43a8d8",
+      "depends_on": [
+        "20270101_accounting_foundation"
+      ],
+      "category": "accounting-guards",
+      "mode": "apply",
+      "description": "Prevent editing lines on reversal journals",
+      "replaces_functions": [],
+      "creates_triggers": [
+        "guard_reversal_line_edit"
+      ]
+    },
+    {
+      "migration_id": "20270101_reversal_poster_capability",
+      "path": "docs/database/20270101_reversal_poster_capability.sql",
+      "sha256": "7a89158b15e69fc7da058ef7caa35102ec3a50253a0baab0318d89bfaef6bd3c",
+      "depends_on": [
+        "20270101_atomic_reversal_link",
+        "20270101_accounting_capability"
+      ],
+      "category": "accounting-guards",
+      "mode": "apply",
+      "description": "Enforce poster capability on reversal links",
+      "replaces_functions": [
+        "link_posted_reversal"
+      ],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_reversal_request",
+      "path": "docs/database/20270101_reversal_request.sql",
+      "sha256": "6156303e226cd152c0fdd02cb59094088f9ae7c6e1b080559afbdd04ebe0056c",
+      "depends_on": [
+        "20270101_allocations_reversals",
+        "20270101_accounting_capability"
+      ],
+      "category": "accounting-core",
+      "mode": "apply",
+      "description": "request_journal_reversal RPC",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_reversal_submission",
+      "path": "docs/database/20270101_reversal_submission.sql",
+      "sha256": "574fab5ad1495ff8a6896004ec07e7f9c01a2e961401a59a6204778da73cb1c0",
+      "depends_on": [
+        "20270101_reversal_request"
+      ],
+      "category": "accounting-rls",
+      "mode": "apply",
+      "description": "RLS and guard for reversal submission",
+      "replaces_functions": [],
+      "creates_triggers": [
+        "guard_reversal_submission"
+      ]
+    },
+    {
+      "migration_id": "20270101_runtime_privileges",
+      "path": "docs/database/20270101_runtime_privileges.sql",
+      "sha256": "4c1aa474eb4accf6346605abd240eac81d009c605b4f25ffe28b874decab8fe5",
+      "depends_on": [],
+      "category": "security",
+      "mode": "apply",
+      "description": "Revoke runtime writes on schema_migrations and audit_event",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_sales_accounting_queue",
+      "path": "docs/database/20270101_sales_accounting_queue.sql",
+      "sha256": "4894e0becfb90329454a3b2c19f6690babdc8e14c346c223432c1519b399842f",
+      "depends_on": [
+        "20270101_accounting_source_queue"
+      ],
+      "category": "accounting-triggers",
+      "mode": "apply",
+      "description": "Queue issued sales invoices for canonical accounting",
+      "replaces_functions": [],
+      "creates_triggers": [
+        "queue_issued_sales_invoice"
+      ]
+    },
+    {
+      "migration_id": "20270101_supplier_accounting_queue",
+      "path": "docs/database/20270101_supplier_accounting_queue.sql",
+      "sha256": "04b1465e9bb5b7a07289a86b6ff069ef86941aa64654c49129b583edc8733164",
+      "depends_on": [
+        "20270101_accounting_source_queue"
+      ],
+      "category": "accounting-triggers",
+      "mode": "apply",
+      "description": "Queue approved supplier invoices for canonical accounting",
+      "replaces_functions": [],
+      "creates_triggers": [
+        "queue_approved_supplier_invoice"
+      ]
+    },
+    {
+      "migration_id": "20270101_invoice_journal_generation",
+      "path": "docs/database/20270101_invoice_journal_generation.sql",
+      "sha256": "25213a86a4168ae0ac8b19ecb1589ce350aeaa84cef3bbb665f5d0f25752deee",
+      "depends_on": [
+        "20270101_accounting_source_queue",
+        "20270101_accounting_capability",
+        "20270101_accounting_foundation"
+      ],
+      "category": "accounting-canonical",
+      "mode": "apply",
+      "description": "Initial invoice journal generator",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_invoice_gst_rounding",
+      "path": "docs/database/20270101_invoice_gst_rounding.sql",
+      "sha256": "b6c90d9fc19d2254138faa20e1ed430310642ee707eae72067cce1571027d4df",
+      "depends_on": [
+        "20270101_invoice_journal_generation"
+      ],
+      "category": "accounting-canonical",
+      "mode": "apply",
+      "description": "GST component and rounding upgrade for invoice journal generator",
+      "replaces_functions": [
+        "generate_invoice_journal"
+      ],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_tally_staging",
+      "path": "docs/database/20270101_tally_staging.sql",
+      "sha256": "bda570b5d702dd7df00156b12f6f67a16135a873cfd407bc33a90267fc133d43",
+      "depends_on": [
+        "20270101_accounting_foundation"
+      ],
+      "category": "tally",
+      "mode": "apply",
+      "description": "Tally migration staging and reconciliation tables",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_invoice_control_guard",
+      "path": "docs/database/20270101_invoice_control_guard.sql",
+      "sha256": "92f1822319b059fd0acaf2fd5d01c429e58dac37b180d21a9030f199069dc046",
+      "depends_on": [
+        "20270101_accounting_source_queue",
+        "20270101_accounting_foundation"
+      ],
+      "category": "accounting-guards",
+      "mode": "apply",
+      "description": "Add sales_invoice.due_date and create guard_invoice_journal_source trigger",
+      "replaces_functions": [],
+      "creates_triggers": [
+        "guard_invoice_journal_source"
+      ]
+    },
+    {
+      "migration_id": "20270101_subledger_due_date",
+      "path": "docs/database/20270101_subledger_due_date.sql",
+      "sha256": "6b22865c2716ac16d55af6cf9b1c7ff8a13a772fcd59a6e59f01b2e6f86eeb0d",
+      "depends_on": [
+        "20270101_atomic_invoice_subledger",
+        "20270101_invoice_control_guard"
+      ],
+      "category": "accounting-triggers",
+      "mode": "apply",
+      "description": "Carry sales invoice due_date into posted receivable",
+      "replaces_functions": [
+        "create_invoice_subledger_on_post"
+      ],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_payment_note_queue",
+      "path": "docs/database/20270101_payment_note_queue.sql",
+      "sha256": "62b1fe1835b2f9a2b5526d4a808f520283f9a142c0721d765f987489cfea8f21",
+      "depends_on": [
+        "20270101_accounting_source_queue"
+      ],
+      "category": "accounting-triggers",
+      "mode": "apply",
+      "description": "Create queue_payment_accounting and queue_note_accounting triggers",
+      "replaces_functions": [],
+      "creates_triggers": [
+        "queue_note_accounting",
+        "queue_payment_accounting"
+      ]
+    },
+    {
+      "migration_id": "20270101_payment_journal_generation",
+      "path": "docs/database/20270101_payment_journal_generation.sql",
+      "sha256": "d8d02eda1385f35558ed6fc9975f2ac2b3e104c90965ae573af9675c01f18495",
+      "depends_on": [
+        "20270101_payment_note_queue",
+        "20270101_accounting_capability",
+        "20270101_accounting_foundation"
+      ],
+      "category": "accounting-canonical",
+      "mode": "apply",
+      "description": "Initial canonical payment receipt journal generator",
+      "replaces_functions": [],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_payment_settlement_and_reversals",
+      "path": "docs/database/20270101_payment_settlement_and_reversals.sql",
+      "sha256": "3ed4355fad05c69a398b23b4b3fd1887f2d0cd2f0ffd75df52c64e11112822c1",
+      "depends_on": [
+        "20270101_payment_note_queue",
+        "20270101_payment_journal_generation",
+        "20270101_allocation_guards",
+        "20270101_subledger_bank"
+      ],
+      "category": "accounting-canonical",
+      "mode": "apply",
+      "description": "Canonical payment settlement, allocation reversal log, and AR adjustments",
+      "replaces_functions": [
+        "generate_payment_journal",
+        "guard_receivable_allocation",
+        "queue_payment_accounting"
+      ],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_credit_debit_notes_canonical",
+      "path": "docs/database/20270101_credit_debit_notes_canonical.sql",
+      "sha256": "777ac471ac046022818cd6eda14f1e3856619bb3b3485c6ccf851404aa2b243c",
+      "depends_on": [
+        "20270101_payment_note_queue",
+        "20270101_payment_settlement_and_reversals"
+      ],
+      "category": "accounting-canonical",
+      "mode": "apply",
+      "description": "Canonical credit/debit notes with GST breakdown and maker-checker",
+      "replaces_functions": [
+        "generate_credit_debit_note_journal",
+        "guard_credit_debit_note_integrity",
+        "queue_note_accounting"
+      ],
+      "creates_triggers": [
+        "guard_credit_debit_note_integrity"
+      ]
+    },
+    {
+      "migration_id": "20270101_purchase_gst_itc_controls",
+      "path": "docs/database/20270101_purchase_gst_itc_controls.sql",
+      "sha256": "7660e842d2d7c87a0f01df5c4ba80d993aea0c42f5455f3d4c63fbf88abc0e7e",
+      "depends_on": [
+        "20270101_invoice_gst_rounding",
+        "20270101_accounting_source_queue"
+      ],
+      "category": "accounting-canonical",
+      "mode": "apply",
+      "description": "Supplier invoice GST, ITC classification, and rounding controls",
+      "replaces_functions": [
+        "generate_invoice_journal"
+      ],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_accounting_reporting_and_helpers",
+      "path": "docs/database/20270101_accounting_reporting_and_helpers.sql",
+      "sha256": "efe31e15ffe5ed0d4ae2ec8cbef465b1c84348f007f9aece9d0c55e2e034e428",
+      "depends_on": [
+        "20270101_invoice_control_guard",
+        "20270101_subledger_due_date",
+        "20270101_payment_settlement_and_reversals",
+        "20270101_credit_debit_notes_canonical",
+        "20270101_purchase_gst_itc_controls"
+      ],
+      "category": "accounting-canonical",
+      "mode": "apply",
+      "description": "Unified source dispatcher, upgraded triggers, effective AR/AP views, period/mapping policies",
+      "replaces_functions": [
+        "accounting_generate_source_journal",
+        "create_invoice_subledger_on_post",
+        "guard_accounting_period_status_transition",
+        "guard_invoice_journal_source"
+      ],
+      "creates_triggers": [
+        "guard_accounting_period_status_transition"
+      ]
+    },
+    {
+      "migration_id": "20270101_operational_security_hardening",
+      "path": "docs/database/20270101_operational_security_hardening.sql",
+      "sha256": "c49d4d2f94c7679ba1d1729296d47b7965e3754a7b3d23b1a54b079759082746",
+      "depends_on": [
+        "20261226_signed_context_customer_rls",
+        "20261226_signed_context_tenant_write_scope",
+        "20270101_accounting_reporting_and_helpers"
+      ],
+      "category": "security-hardening",
+      "mode": "apply",
+      "description": "Least-privilege grants, signed-context RLS, and immutability triggers for 5 operational tables",
+      "replaces_functions": [
+        "guard_payment_allocation_immutability",
+        "guard_payment_receipt_immutability",
+        "guard_sales_invoice_immutability",
+        "guard_supplier_invoice_immutability",
+        "loomstack_customer_scope_ok",
+        "loomstack_internal_company_ok"
+      ],
+      "creates_triggers": [
+        "guard_payment_allocation_immutability",
+        "guard_payment_receipt_immutability",
+        "guard_sales_invoice_immutability",
+        "guard_supplier_invoice_immutability"
+      ]
+    },
+    {
+      "migration_id": "20270101_customer_portal_onboarding",
+      "path": "docs/database/20270101_customer_portal_onboarding.sql",
+      "sha256": "a3eeaf1d2a86352a9f7416fa8970b1a66504c680ed217ace48619c43ccdec36e",
+      "depends_on": [
+        "20270101_operational_security_hardening"
+      ],
+      "category": "customer-onboarding",
+      "mode": "apply",
+      "description": "Nullable-contact anti-placeholder checks, staff-authorized portal invitations, onboarding & MFA gates, and atomic claim RPC",
+      "replaces_functions": [
+        "claim_customer_portal_invitation"
+      ],
+      "creates_triggers": []
+    }
+  ]
+}

@@ -29,6 +29,9 @@ class FakeResult:
     def scalar_one_or_none(self):
         return self.value
 
+    def mappings(self):
+        return self
+
     def scalar_one(self):
         return self.value
 
@@ -104,6 +107,18 @@ class FakeConnection:
         if "FROM public.user_role AS user_role" in sql:
             return FakeResult(1 if self.permission_authorized else None)
         if "FROM public.customer_portal_membership AS membership" in sql:
+            if "onboarding_status" in sql:
+                return FakeResult(
+                    {
+                        "onboarding_status": "COMPLETE",
+                        "mfa_required": True,
+                        "mfa_verified_at": "2027-01-01T00:00:00+00:00",
+                        "email_verified_at": "2027-01-01T00:00:00+00:00",
+                        "phone_verified_at": "2027-01-01T00:00:00+00:00",
+                        "primary_email": "buyer@textilehouse.in",
+                        "primary_phone": "+919820123456",
+                    }
+                )
             self.customer_context_at_validation = self.local_context.copy()
             if (
                 params["customer_account_id"] == self.customer_account_id

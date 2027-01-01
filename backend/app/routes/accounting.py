@@ -893,6 +893,92 @@ def _request_reversal_helper(connection, company_id: UUID, journal_id: UUID, pay
 # ---------------------------------------------------------------------------
 
 
+@accounting_bp.get("/accounting/v2/capabilities")
+@require_internal_company
+def canonical_capabilities():
+    context = get_security_context()
+    connection = get_db_connection()
+    all_caps = ("READ", "DRAFT", "APPROVE", "POST", "REVERSE", "CONFIGURE", "RECONCILE")
+    granted = []
+    for cap in all_caps:
+        ok = connection.execute(
+            text("SELECT public.accounting_has_capability(:company, :capability)"),
+            {"company": context.company_id, "capability": cap},
+        ).scalar_one()
+        if ok:
+            granted.append(cap)
+    return jsonify(
+        {
+            "user_id": str(context.user_id),
+            "company_id": str(context.company_id),
+            "tenant_id": str(context.tenant_id) if context.tenant_id else None,
+            "capabilities": granted,
+        }
+    )
+
+
+@accounting_bp.get("/accounting/v2/customer-balances")
+@require_internal_company
+def canonical_customer_balances():
+    context, connection, allowed = _canonical_context("READ")
+    if not allowed:
+        return _denied()
+    rows = connection.execute(
+        text(
+            """
+            SELECT
+              cca.customer_account_id,
+              COALESCE(cca.display_name, cca.customer_account_id::text) AS customer_name,
+              COALESCE(ar.posted_outstanding, 0::numeric(20,2)) AS outstanding_amount,
+              COALESCE(ar.open_invoices, 0) AS open_invoices,
+              COALESCE(adv.unapplied_advance, 0::numeric(20,2)) AS unapplied_advance
+            FROM public.customer_company_account cca
+            LEFT JOIN (
+              SELECT
+                si.company_id,
+                si.customer_account_id,
+                SUM(r.outstanding_amount) AS posted_outstanding,
+                COUNT(*) FILTER (WHERE r.outstanding_amount <> 0) AS open_invoices
+              FROM public.accounting_effective_receivable_balance r
+              JOIN public.sales_invoice si
+                ON si.company_id = r.company_id AND si.invoice_id = r.invoice_id
+              WHERE r.company_id = :company
+              GROUP BY si.company_id, si.customer_account_id
+            ) ar
+              ON ar.company_id = cca.company_id
+             AND ar.customer_account_id = cca.customer_account_id
+            LEFT JOIN (
+              SELECT
+                pr.company_id,
+                pr.customer_account_id,
+                SUM(pr.amount - COALESCE(pa.allocated, 0)) AS unapplied_advance
+              FROM public.payment_receipt pr
+              LEFT JOIN (
+                SELECT company_id, payment_receipt_id, SUM(amount) AS allocated
+                FROM public.payment_allocation
+                WHERE company_id = :company AND reversed_at IS NULL
+                GROUP BY company_id, payment_receipt_id
+              ) pa
+                ON pa.company_id = pr.company_id
+               AND pa.payment_receipt_id = pr.payment_receipt_id
+              WHERE pr.company_id = :company AND pr.status = 'POSTED'
+              GROUP BY pr.company_id, pr.customer_account_id
+            ) adv
+              ON adv.company_id = cca.company_id
+             AND adv.customer_account_id = cca.customer_account_id
+            WHERE cca.company_id = :company
+              AND (
+                COALESCE(ar.posted_outstanding, 0) <> 0
+                OR COALESCE(adv.unapplied_advance, 0) <> 0
+              )
+            ORDER BY COALESCE(ar.posted_outstanding, 0) DESC, customer_name
+            """
+        ),
+        {"company": context.company_id},
+    ).mappings()
+    return jsonify([_json_row(row) for row in rows])
+
+
 @accounting_bp.get("/accounting/v2/account-groups")
 @require_internal_company
 def canonical_list_account_groups():
