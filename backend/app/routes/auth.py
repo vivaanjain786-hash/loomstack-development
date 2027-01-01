@@ -132,7 +132,7 @@ def login():
             memberships = connection.execute(
                 text(
                     """
-                    SELECT access.company_id, company.company_code, company.display_name
+                    SELECT access.company_id, company.company_code, company.display_name, company.tenant_id
                     FROM public.user_company_access access
                     JOIN public.company company USING (company_id)
                     WHERE access.user_id = :user_id
