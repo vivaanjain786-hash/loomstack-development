@@ -1,0 +1,5 @@
+SELECT c.relname AS table_name, c.relrowsecurity AS rls_enabled, c.relforcerowsecurity AS forced_rls, count(p.polname) AS policy_count FROM pg_class c LEFT JOIN pg_policy p ON p.polrelid=c.oid WHERE c.relnamespace='public'::regnamespace AND c.relkind='r' GROUP BY c.oid,c.relname,c.relrowsecurity,c.relforcerowsecurity ORDER BY c.relname;
+SELECT conrelid::regclass AS table_name, conname FROM pg_constraint WHERE connamespace='public'::regnamespace AND NOT convalidated;
+SELECT migration_id, trim(checksum_sha256) ~ '^[0-9a-f]{64}$' AS checksum_format_valid FROM public.schema_migrations ORDER BY migration_id;
+SELECT rolname,rolsuper,rolbypassrls,rolcreaterole FROM pg_roles WHERE rolname='loomstack_app';
+SELECT event_object_table,trigger_name,event_manipulation FROM information_schema.triggers WHERE trigger_schema='public' ORDER BY 1,2,3;
