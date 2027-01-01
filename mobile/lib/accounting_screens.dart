@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
 import 'api_client.dart';
+import 'design/loom_tokens.dart';
 
 /// Distinct touch-first, role-based accounting workspace for LoomStack mobile.
 /// Driven strictly by live Flask canonical APIs (/api/v1/accounting/v2/*).
@@ -193,23 +194,39 @@ class _MobileAccountingHubPageState extends State<MobileAccountingHubPage> {
         width: width ?? 156,
         child: Card(
           elevation: 0,
-          color: Colors.white,
+          color: LoomTokens.surface,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: const BorderSide(color: Color(0xFFE2E8F0)),
+            borderRadius: BorderRadius.circular(LoomTokens.rLg),
+            side: const BorderSide(color: LoomTokens.border),
           ),
           child: Padding(
             padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Text(
+                  label.toUpperCase(),
+                  style: const TextStyle(
+                    fontSize: 10,
+                    letterSpacing: 1.1,
+                    fontWeight: FontWeight.w700,
+                    color: LoomTokens.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 6),
                 FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
-                  child: Text(value, style: Theme.of(context).textTheme.titleLarge),
+                  child: Text(
+                    value,
+                    style: LoomTokens.tabular(
+                      Theme.of(context).textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: LoomTokens.textPrimary,
+                          ),
+                    ),
+                  ),
                 ),
-                const SizedBox(height: 4),
-                Text(label, style: Theme.of(context).textTheme.bodySmall),
               ],
             ),
           ),

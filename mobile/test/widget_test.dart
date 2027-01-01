@@ -6,6 +6,10 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:loomstack_mobile/api_client.dart';
 import 'package:loomstack_mobile/auth_screens.dart';
+import 'package:loomstack_mobile/customer_experience.dart';
+import 'package:loomstack_mobile/design/dynamic_color_engine.dart';
+import 'package:loomstack_mobile/design/loom_tokens.dart';
+import 'package:loomstack_mobile/fabric_detail_page.dart';
 import 'package:loomstack_mobile/main.dart';
 import 'package:loomstack_mobile/portal_onboarding_screens.dart';
 import 'package:loomstack_mobile/session_storage.dart';
@@ -179,7 +183,84 @@ void main() {
   });
 
   testWidgets('LoomStackApp boots without error', (tester) async {
-    await tester.pumpWidget(const LoomStackApp());
+    await tester.pumpWidget(const LoomStackApp(skipSplash: true));
     expect(find.text('LoomStack ERP'), findsOneWidget);
+  });
+
+  test('DynamicColorEngine generates contrast-safe palettes and caches them', () {
+    final engine = DynamicColorEngine.instance;
+    final p1 = engine.fromTextileLabel('Deep Navy', seedKey: 'D100');
+    final p2 = engine.fromTextileLabel('Deep Navy', seedKey: 'D100');
+    expect(p1.accent, p2.accent);
+    // Semantic financial colours must remain untouched constants.
+    expect(LoomTokens.errorFg, isNot(p1.accent));
+    expect(LoomTokens.successFg, isNot(p1.accent));
+  });
+
+  testWidgets('CustomerShellPage renders luxury bottom navigation tabs', (tester) async {
+    final client = MockClient((req) async {
+      if (req.url.path.endsWith('verification/status')) {
+        return http.Response('{"email_verified":true,"phone_verified":true,"mfa_enabled":true}', 200);
+      }
+      return http.Response('[]', 200);
+    });
+    final api = LoomStackApi(baseUrl: 'http://127.0.0.1:5000', client: client);
+    api.session = 'tok_12345678901234567890';
+    api.customerAccountId = 'acct-1';
+    api.companyName = 'Meghaji & Co.';
+
+    await tester.pumpWidget(
+      MaterialApp(theme: buildLoomTheme(), home: CustomerShellPage(api: api)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Home'), findsOneWidget);
+    expect(find.text('Explore'), findsWidgets);
+    expect(find.text('Saved'), findsOneWidget);
+    expect(find.text('Orders'), findsOneWidget);
+    expect(find.text('Account'), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(of: find.byType(NavigationBar), matching: find.text('Explore')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Lookbook'), findsOneWidget);
+
+    await tester.tap(find.text('Account'));
+    await tester.pumpAndSettle();
+    expect(find.text('Email verified'), findsOneWidget);
+    api.dispose();
+  });
+
+  testWidgets('FabricDetailPage displays real specs and animates swatch colour', (tester) async {
+    final client = MockClient((_) async => http.Response('{}', 200));
+    final api = LoomStackApi(baseUrl: 'http://127.0.0.1:5000', client: client);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildLoomTheme(),
+        home: FabricDetailPage(
+          api: api,
+          fabric: const {
+            'design_id': 'd1',
+            'design_number': 'RAY-402',
+            'mill_name': 'Raymond',
+            'quality_name': 'Super 120 Wool',
+            'swatches': ['Charcoal', 'Burgundy'],
+            'composition': '100% Merino Wool',
+            'gsm': '260',
+            'available_units': 14,
+          },
+          isSaved: false,
+          onToggleSave: () async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Super 120 Wool'), findsWidgets);
+    expect(find.text('100% Merino Wool'), findsOneWidget);
+    await tester.tap(find.text('Burgundy'));
+    await tester.pumpAndSettle();
+    expect(find.text('Request quotation'), findsOneWidget);
+    api.dispose();
   });
 }

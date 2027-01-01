@@ -4,21 +4,23 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'api_client.dart';
+import 'customer_experience.dart';
+import 'design/loom_tokens.dart';
 import 'main.dart';
 import 'portal_onboarding_screens.dart';
 
 class LoomStackBrand {
   const LoomStackBrand._();
-  static const Color navy = Color(0xFF1B365D);
-  static const Color teal = Color(0xFF0E7C7B);
-  static const Color slate = Color(0xFF475569);
-  static const Color surface = Color(0xFFF4F6FA);
-  static const Color errorBg = Color(0xFFFEE2E2);
-  static const Color errorFg = Color(0xFF991B1B);
-  static const Color successBg = Color(0xFFDCFCE7);
-  static const Color successFg = Color(0xFF166534);
-  static const Color warnBg = Color(0xFFFEF3C7);
-  static const Color warnFg = Color(0xFF92400E);
+  static const Color navy = LoomTokens.ink;
+  static const Color teal = LoomTokens.accent;
+  static const Color slate = LoomTokens.textSecondary;
+  static const Color surface = LoomTokens.bg;
+  static const Color errorBg = LoomTokens.errorBg;
+  static const Color errorFg = LoomTokens.errorFg;
+  static const Color successBg = LoomTokens.successBg;
+  static const Color successFg = LoomTokens.successFg;
+  static const Color warnBg = LoomTokens.warnBg;
+  static const Color warnFg = LoomTokens.warnFg;
 }
 
 class StatusBanner extends StatelessWidget {
@@ -180,11 +182,10 @@ class _LoginPageState extends State<LoginPage> {
 
   Widget _postAuthScreen(Map<String, dynamic> data) {
     if (_isCustomer) {
-      final needsOnboarding = data['onboarding_required'] == true || _api.workspaces.isEmpty;
-      if (needsOnboarding) {
-        return CustomerPortalOnboardingPage(api: _api);
+      if (_api.workspaces.isNotEmpty) {
+        _api.selectWorkspace(_api.workspaces.first);
       }
-      return CustomerPortalHomePage(api: _api);
+      return CustomerShellPage(api: _api);
     }
     if (_api.workspaces.length == 1) {
       _api.selectWorkspace(_api.workspaces.first);
@@ -208,51 +209,48 @@ class _LoginPageState extends State<LoginPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(20),
+                    padding: const EdgeInsets.all(22),
                     decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [LoomStackBrand.navy, LoomStackBrand.teal],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      borderRadius: BorderRadius.circular(20),
+                      color: LoomTokens.ink,
+                      borderRadius: BorderRadius.circular(LoomTokens.rXl),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           children: [
-                            Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.16),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: const Icon(
-                                Icons.layers_outlined,
-                                color: Colors.white,
-                                size: 26,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
                             Expanded(
-                              child: Text(
-                                'LoomStack ERP',
-                                style: textTheme.headlineSmall?.copyWith(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Text(
+                                    'TEXTILE COMMERCE & ERP',
+                                    style: TextStyle(
+                                      color: Color(0xFFD4D4D8),
+                                      fontSize: 10,
+                                      letterSpacing: 2.0,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'LoomStack ERP',
+                                    style: LoomTokens.editorial(
+                                      context,
+                                      size: 28,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                             _ServerDot(online: _serverOnline, onTap: _probeServer),
                           ],
                         ),
-                        const SizedBox(height: 10),
-                        Text(
-                          'Textile operations, inventory & accounting',
-                          style: textTheme.bodyMedium?.copyWith(
-                            color: Colors.white.withValues(alpha: 0.9),
-                          ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'Curated fabric showroom & operational workspace',
+                          style: TextStyle(color: Color(0xFFA1A1AA), fontSize: 13),
                         ),
                       ],
                     ),

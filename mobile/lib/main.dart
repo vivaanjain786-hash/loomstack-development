@@ -9,6 +9,8 @@ import 'package:image_picker/image_picker.dart';
 import 'accounting_screens.dart';
 import 'api_client.dart';
 import 'auth_screens.dart';
+import 'design/loom_components.dart';
+import 'design/loom_tokens.dart';
 import 'invitation_management_screen.dart';
 import 'storage_service.dart';
 
@@ -17,43 +19,17 @@ void main() {
 }
 
 class LoomStackApp extends StatelessWidget {
-  const LoomStackApp({super.key});
+  const LoomStackApp({this.skipSplash = false, super.key});
+
+  final bool skipSplash;
 
   @override
   Widget build(BuildContext context) {
-    final baseScheme = ColorScheme.fromSeed(
-      seedColor: LoomStackBrand.navy,
-      primary: LoomStackBrand.navy,
-      secondary: LoomStackBrand.teal,
-    );
     return MaterialApp(
       title: 'LoomStack ERP',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: baseScheme,
-        useMaterial3: true,
-        scaffoldBackgroundColor: LoomStackBrand.surface,
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Colors.white,
-          foregroundColor: LoomStackBrand.navy,
-          elevation: 0,
-          surfaceTintColor: Colors.transparent,
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: const Color(0xFFF8FAFC),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: LoomStackBrand.navy, width: 1.6),
-          ),
-        ),
-      ),
-      home: const LoginPage(),
+      theme: buildLoomTheme(),
+      home: skipSplash ? const LoginPage() : const WovenSplashScreen(next: LoginPage()),
     );
   }
 }
@@ -259,30 +235,36 @@ class _DashboardPageState extends State<DashboardPage> {
             Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [LoomStackBrand.navy, LoomStackBrand.teal],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(20),
+                color: LoomTokens.ink,
+                borderRadius: BorderRadius.circular(LoomTokens.rXl),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      const Icon(Icons.dashboard_outlined, color: Colors.white, size: 28),
+                      const Text(
+                        'STAFF OPERATIONS ERP',
+                        style: TextStyle(
+                          color: Color(0xFFD4D4D8),
+                          fontSize: 10,
+                          letterSpacing: 2.0,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                       const Spacer(),
                       if (_loadMs != null)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                           decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.16),
-                            borderRadius: BorderRadius.circular(12),
+                            color: Colors.white.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
                             '${_loadMs}ms',
-                            style: const TextStyle(color: Colors.white, fontSize: 11),
+                            style: LoomTokens.tabular(
+                              const TextStyle(color: Colors.white, fontSize: 11),
+                            ),
                           ),
                         ),
                     ],
@@ -290,18 +272,12 @@ class _DashboardPageState extends State<DashboardPage> {
                   const SizedBox(height: 10),
                   Text(
                     companyLabel,
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w700,
-                        ),
+                    style: LoomTokens.editorial(context, size: 26, color: Colors.white),
                   ),
                   const SizedBox(height: 4),
-                  Text(
-                    'Operations, inventory & accounting overview',
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodyMedium
-                        ?.copyWith(color: Colors.white.withValues(alpha: 0.85)),
+                  const Text(
+                    'Inventory, taka workflows, sales & canonical accounting',
+                    style: TextStyle(color: Color(0xFFA1A1AA), fontSize: 13),
                   ),
                 ],
               ),
@@ -338,46 +314,10 @@ class _DashboardPageState extends State<DashboardPage> {
                   runSpacing: spacing,
                   children: [
                     for (final item in kpis)
-                      SizedBox(
+                      LoomMetricTile(
                         width: tileWidth,
-                        child: Card(
-                          elevation: 0,
-                          color: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            side: const BorderSide(color: Color(0xFFE2E8F0)),
-                          ),
-                          child: Padding(
-                            padding: const EdgeInsets.all(14),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  alignment: Alignment.centerLeft,
-                                  child: Text(
-                                    item.$2,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .titleLarge
-                                        ?.copyWith(
-                                          fontWeight: FontWeight.w700,
-                                          color: LoomStackBrand.navy,
-                                        ),
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  item.$1,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .bodySmall
-                                      ?.copyWith(color: LoomStackBrand.slate),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
+                        label: item.$1,
+                        value: item.$2,
                       ),
                   ],
                 );

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
+import { AstryxMetric, AstryxSectionHeader, AstryxStatusBadge } from "@/components/AstryxUI";
 import { apiFetch } from "@/lib/api";
 
 type ExecSummary = {
@@ -22,7 +23,7 @@ type ExecSummary = {
 };
 
 function fmtMoney(val: string | null | undefined): string {
-  if (val === null || val === undefined || val === "") return "Unavailable";
+  if (val === null || val === undefined || val === "") return "—";
   const num = Number(val);
   if (Number.isNaN(num)) return String(val);
   return `₹${num.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -52,20 +53,24 @@ export default function DashboardPage() {
       : null;
 
   return (
-    <AppShell title="Executive Dashboard">
+    <AppShell title="Executive Overview">
       <section className="hero-banner">
         <div>
           <p className="hero-eyebrow">LOOMSTACK TEXTILE ERP</p>
-          <h2>Live Operational &amp; Financial Overview</h2>
+          <h2>Live Operational &amp; Financial Pulse</h2>
           <p className="hero-sub">
-            All metrics are queried directly from canonical posted ledgers and operational tables.
+            Queried directly from canonical posted ledgers and operational tables.
             {summary?.policy_status === "PROVISIONAL_PENDING_CA_REVIEW" &&
-              " Provisional accounting defaults active — pending CA review."}
+              " Provisional accounting policies active."}
           </p>
         </div>
         <div className="hero-actions">
-          <Link className="button hero-btn" href="/accounting">Open Accounting</Link>
-          <Link className="button secondary" href="/sales">Sales Orders</Link>
+          <Link className="button hero-btn" href="/accounting">
+            Open accounting
+          </Link>
+          <Link className="button secondary" href="/catalogue">
+            Catalogue
+          </Link>
         </div>
       </section>
 
@@ -74,34 +79,23 @@ export default function DashboardPage() {
 
       {!loading && summary && (
         <>
+          <AstryxSectionHeader
+            eyebrow="Finance"
+            title="Key balances"
+            action={
+              <AstryxStatusBadge label="Provisional — CA review pending" tone="warning" />
+            }
+          />
           <section className="metric-grid">
-            <article className="metric">
-              <strong>{fmtMoney(summary.receivables_outstanding)}</strong>
-              <span>Receivables outstanding</span>
-            </article>
-            <article className="metric">
-              <strong>{fmtMoney(summary.payables_outstanding)}</strong>
-              <span>Payables outstanding</span>
-            </article>
-            <article className="metric">
-              <strong>{fmtMoney(summary.revenue_total)}</strong>
-              <span>Posted revenue</span>
-            </article>
-            <article className="metric">
-              <strong>{fmtMoney(summary.expense_total)}</strong>
-              <span>Posted expenses</span>
-            </article>
-            <article className="metric">
-              <strong>{fmtMoney(netProfit)}</strong>
-              <span>Net profit (accrual)</span>
-            </article>
-            <article className="metric">
-              <strong>{fmtCount(summary.pending_accounting_docs)}</strong>
-              <span>Pending accounting docs</span>
-            </article>
+            <AstryxMetric label="Receivables" value={fmtMoney(summary.receivables_outstanding)} />
+            <AstryxMetric label="Payables" value={fmtMoney(summary.payables_outstanding)} />
+            <AstryxMetric label="Revenue" value={fmtMoney(summary.revenue_total)} />
+            <AstryxMetric label="Expenses" value={fmtMoney(summary.expense_total)} />
+            <AstryxMetric label="Net profit" value={fmtMoney(netProfit)} caption="Accrual basis" />
+            <AstryxMetric label="Pending docs" value={fmtCount(summary.pending_accounting_docs)} />
           </section>
 
-          <section className="workflow-grid" style={{ marginTop: 16 }}>
+          <section className="workflow-grid" style={{ marginTop: 22 }}>
             <article className="panel">
               <h2>Operations Snapshot</h2>
               <ul>
@@ -116,18 +110,14 @@ export default function DashboardPage() {
 
             <article className="panel">
               <h2>Quick Workspaces</h2>
-              <div className="acct-row-actions" style={{ marginTop: 12 }}>
-                <Link className="button" href="/accounting">Accounting &amp; Reports</Link>
+              <div className="acct-row-actions" style={{ marginTop: 14 }}>
+                <Link className="button" href="/accounting">Accounting</Link>
                 <Link className="button secondary" href="/procurement">Procurement</Link>
                 <Link className="button secondary" href="/inventory">Inventory</Link>
-                <Link className="button secondary" href="/billing">Billing</Link>
+                <Link className="button secondary" href="/billing">Billing &amp; GST</Link>
                 <Link className="button secondary" href="/dispatch">Dispatch</Link>
                 <Link className="button secondary" href="/customers">Customers</Link>
               </div>
-              <p className="muted" style={{ marginTop: 14 }}>
-                Accounting policy status:{" "}
-                <span className="acct-badge">PROVISIONAL — PENDING CA REVIEW</span>
-              </p>
             </article>
           </section>
         </>
