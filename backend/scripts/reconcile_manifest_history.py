@@ -1,15 +1,8 @@
-"""Auditable reconciliation of migration_manifest.json against live Neon validation catalog.
+"""Read-only historical migration evidence audit.
 
-Classifies every manifest migration honestly using live catalog evidence:
-  - already-recorded-verified   : present in schema_migrations with matching SHA-256
-  - checksum-mismatch           : present in schema_migrations with DIFFERENT SHA-256
-  - object-verified-unrecorded  : absent from schema_migrations, all tables/views/funcs/
-                                  triggers/policies verified present live
-  - not-applied                 : absent from schema_migrations and objects missing live
-
-With --record-verified, inserts ONLY object-verified-unrecorded rows using the
-restricted `loomstack_migrator` role under advisory lock. Never fabricates checksums,
-never touches the 4 legacy rows, and never runs DDL.
+Checksum and current-object evidence are not proof of historical execution.
+The former automatic ledger backfill is disabled pending explicit independently
+reviewed per-migration evidence. Existing ledger records are never changed.
 """
 
 from __future__ import annotations
@@ -28,6 +21,7 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = BACKEND_ROOT.parent
 sys.path.insert(0, str(BACKEND_ROOT / "scripts"))
 import migration_runner as mr  # noqa: E402
+from audit_function_bodies import audit_function_bodies  # noqa: E402
 
 
 def _extract_expected_objects(sql: str) -> dict[str, list[str]]:
@@ -72,6 +66,8 @@ def _extract_expected_objects(sql: str) -> dict[str, list[str]]:
 
 
 def reconcile(connection, entries, *, record_verified: bool = False) -> dict:
+    if record_verified:
+        raise RuntimeError("Automatic history recording is disabled: object evidence is insufficient.")
     ledger = mr.read_ledger(connection)
     live_tables = set(
         connection.execute(
@@ -111,22 +107,24 @@ def reconcile(connection, entries, *, record_verified: bool = False) -> dict:
 
     counts: dict[str, int] = {}
     items = []
-    recorded = []
 
-    if record_verified:
-        mr.assert_migration_authority(connection)
-        connection.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": mr.ADVISORY_LOCK_KEY}
+    sources = [
+        (entry.migration_id, statement)
+        for entry in entries
+        for statement in mr.split_sql_statements(
+            (REPO_ROOT / entry.path).read_text(encoding="utf-8")
         )
+    ]
+    live_function_rows = connection.execute(text(
+        "SELECT n.nspname AS schema, p.proname AS name, "
+        "pg_get_function_identity_arguments(p.oid) AS args, p.prosrc AS body "
+        "FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
+        "WHERE n.nspname='public'"
+    )).mappings().all()
+    function_evidence = audit_function_bodies(sources, live_function_rows)
 
     for entry in entries:
         stored = ledger.get(entry.migration_id)
-        if stored is not None:
-            cls = "already-recorded-verified" if stored == entry.sha256 else "checksum-mismatch"
-            counts[cls] = counts.get(cls, 0) + 1
-            items.append({"migration_id": entry.migration_id, "classification": cls})
-            continue
-
         sql = (REPO_ROOT / entry.path).read_text(encoding="utf-8")
         exp = _extract_expected_objects(sql)
         missing = {
@@ -137,36 +135,42 @@ def reconcile(connection, entries, *, record_verified: bool = False) -> dict:
             "policies": [x for x in exp["policies"] if x not in live_policies],
         }
         has_missing = any(missing.values())
-        cls = "not-applied" if has_missing else "object-verified-unrecorded"
+        if stored is not None:
+            cls = "recorded-checksum-matched" if stored == entry.sha256 else "checksum-mismatch"
+        else:
+            cls = "unrecorded-review-required"
+        # Absence may reflect intentional supersession; presence is never enough.
+        evidence = function_evidence.get(entry.migration_id, [])
         counts[cls] = counts.get(cls, 0) + 1
-        item = {"migration_id": entry.migration_id, "classification": cls}
+        item = {
+            "migration_id": entry.migration_id,
+            "classification": cls,
+            "function_evidence": evidence,
+            "historical_execution_verified": False,
+        }
         if has_missing:
             item["missing"] = {k: v for k, v in missing.items() if v}
         items.append(item)
 
-        if record_verified and cls == "object-verified-unrecorded":
-            connection.execute(
-                text(
-                    """
-                    INSERT INTO public.schema_migrations
-                      (migration_id, description, checksum_sha256)
-                    VALUES (:mid, :desc, :chk)
-                    """
-                ),
-                {
-                    "mid": entry.migration_id,
-                    "desc": f"{entry.description} [reconciled from live catalog verification]",
-                    "chk": entry.sha256,
-                },
-            )
-            recorded.append(entry.migration_id)
-
     legacy = sorted(mid for mid in ledger if mid in mr.LEGACY_LEDGER_IDS)
     return {
-        "ok": counts.get("checksum-mismatch", 0) == 0,
+        "ok": counts.get("checksum-mismatch", 0) == 0
+        and counts.get("unrecorded-review-required", 0) == 0
+        and not any(item.get("missing") for item in items)
+        and not any(
+            e["evidence"] in {"missing-or-ambiguous", "final-body-mismatch"}
+            for evidence in function_evidence.values() for e in evidence
+        ),
+        "historical_execution_verified": False,
+        "limitations": [
+            "Function bodies compare final literal SQL definitions only.",
+            "Object names are inventory evidence, not definition or historical execution proof.",
+            "Constraints, indexes, grants, dynamic SQL, seed data and superseded effects "
+            "require independently reviewed evidence before history can be certified.",
+        ],
         "legacy_preserved": legacy,
         "counts": counts,
-        "recorded_count": len(recorded),
+        "recorded_count": 0,
         "items": items,
     }
 
@@ -177,6 +181,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--record-verified", action="store_true")
     p.add_argument("--report-out", type=Path, default=None)
     args = p.parse_args(argv)
+    if args.record_verified:
+        print(json.dumps({"ok": False, "error": "Automatic historical recording is disabled."}))
+        return 2
 
     entries, _ = mr.validate_manifest(mr.DEFAULT_MANIFEST, REPO_ROOT)
     raw = os.getenv("LOOMSTACK_VALIDATION_MIGRATOR_URL", "").strip()
@@ -190,12 +197,10 @@ def main(argv: list[str] | None = None) -> int:
 
     engine = _ce(mr._driver_url(raw, require_direct=True), pool_pre_ping=True)
     try:
-        if args.record_verified:
-            with engine.begin() as conn:
-                report = reconcile(conn, entries, record_verified=True)
-        else:
-            with engine.connect() as conn, conn.begin():
-                report = reconcile(conn, entries, record_verified=False)
+        with engine.connect() as conn, conn.begin():
+            conn.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            mr.assert_migration_authority(conn)
+            report = reconcile(conn, entries, record_verified=False)
         text_out = json.dumps(report, indent=2)
         if args.report_out:
             args.report_out.write_text(text_out + "\n", encoding="utf-8")
