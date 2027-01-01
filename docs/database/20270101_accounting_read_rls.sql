@@ -1,0 +1,17 @@
+BEGIN;
+CREATE POLICY accounting_read ON public.account_group FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.account_group TO loomstack_app;
+CREATE POLICY accounting_read ON public.ledger_account FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.ledger_account TO loomstack_app;
+CREATE POLICY accounting_read ON public.financial_year FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.financial_year TO loomstack_app;
+CREATE POLICY accounting_read ON public.accounting_period FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.accounting_period TO loomstack_app;
+CREATE POLICY accounting_read ON public.journal_entry FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.journal_entry TO loomstack_app;
+CREATE POLICY accounting_read ON public.journal_entry_line FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.journal_entry_line TO loomstack_app;
+CREATE POLICY accounting_read ON public.accounting_receivable FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.accounting_receivable TO loomstack_app;
+CREATE POLICY accounting_read ON public.accounting_payable FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.accounting_payable TO loomstack_app;
+CREATE POLICY accounting_read ON public.cash_bank_account FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.cash_bank_account TO loomstack_app;
+CREATE POLICY accounting_read ON public.bank_statement_import FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.bank_statement_import TO loomstack_app;
+CREATE POLICY accounting_read ON public.bank_statement_line FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.bank_statement_line TO loomstack_app;
+CREATE POLICY accounting_read ON public.bank_reconciliation_match FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.bank_reconciliation_match TO loomstack_app;
+CREATE POLICY accounting_read ON public.receivable_allocation FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.receivable_allocation TO loomstack_app;
+CREATE POLICY accounting_read ON public.payable_allocation FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.payable_allocation TO loomstack_app;
+CREATE POLICY accounting_read ON public.journal_reversal_link FOR SELECT TO loomstack_app USING (public.accounting_has_capability(company_id,'READ')); GRANT SELECT ON public.journal_reversal_link TO loomstack_app;
+COMMIT;
