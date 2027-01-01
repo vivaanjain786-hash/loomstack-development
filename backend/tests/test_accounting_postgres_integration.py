@@ -5,8 +5,8 @@ from sqlalchemy.exc import DBAPIError
 from test_postgres_security_integration import (
     RUN_POSTGRES_INTEGRATION,
     _set_signed_context,
-    postgres_engine as postgres_engine,  # noqa: F401
 )
+from test_postgres_security_integration import postgres_engine as postgres_engine  # noqa: F401
 
 pytestmark = pytest.mark.skipif(not RUN_POSTGRES_INTEGRATION, reason="Live validation opt-in required")  # noqa: E501
 COMPANY = "cd66eecb-29e3-41a2-85f9-830b6d10a877"
