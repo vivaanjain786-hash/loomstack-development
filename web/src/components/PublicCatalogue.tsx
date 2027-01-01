@@ -1,6 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { Button } from "@astryxdesign/core/Button";
+import { Card } from "@astryxdesign/core/Card";
+import Link from "next/link";
+import { FabricCatalogueTile } from "./FabricCatalogueTile";
+import { FabricThemeControl } from "./FabricThemeControl";
 
 type Row = Record<string, unknown>;
 
@@ -89,10 +94,12 @@ export function PublicCatalogue({ slug }: { slug: string }) {
             <p>{businessPhone} {businessEmail}</p>
           )}
         </div>
+        <FabricThemeControl />
       </header>
+      <section className="catalogue-hero"><h2>Discover the fabric collection.</h2><p>Select any fabric to make its colour your website theme.</p></section>
       {error && <p className="state error">{error}</p>}
       {message && <p className="state">{message}</p>}
-      <div className="create-form" style={{ gridTemplateColumns: "repeat(3, minmax(180px, 1fr))" }}>
+      <div className="create-form catalogue-filters">
         <label>Search<input value={search} onChange={(event) => setSearch(event.target.value)} /></label>
         <label>Mill<input value={mill} onChange={(event) => setMill(event.target.value)} /></label>
         <label>Grade<input value={grade} onChange={(event) => setGrade(event.target.value)} /></label>
@@ -106,16 +113,17 @@ export function PublicCatalogue({ slug }: { slug: string }) {
           const canDisplayPrice = settings.display_prices === true;
           const canEnquire = settings.allow_enquiries !== false;
           return (
-            <article className="catalogue-card" key={String(product.catalogue_product_id)}>
+            <Card className="catalogue-card" key={String(product.catalogue_product_id)} padding={3}>
+              <FabricCatalogueTile slug={slug} productId={String(product.catalogue_product_id)} product={product} name={String(snapshot.design_name ?? snapshot.design_number ?? "Fabric")} />
               <p className="catalogue-mill">{String(snapshot.mill_name ?? "")}</p>
               <h2>{String(snapshot.design_number ?? snapshot.design_name ?? "Fabric")}</h2>
               <p>{String(snapshot.quality_name ?? "")}{snapshot.grade ? ` · ${String(snapshot.grade)}` : ""}</p>
               {shadeNumber && <p>Shade {shadeNumber}</p>}
               {description && <p>{description}</p>}
-              {availability && <span>{String(availability.metres)} metres · {String(availability.takas)} takas · {String(availability.rolls)} rolls</span>}
+              {availability && <span className="catalogue-availability">{String(availability.metres)} metres · {String(availability.takas)} takas · {String(availability.rolls)} rolls</span>}
               {canDisplayPrice && product.price != null && <strong>₹{String(product.price)}</strong>}
               {canEnquire ? (
-                <form className="create-form" action={(form) => submitEnquiry(form, product)}>
+                <details className="catalogue-enquiry"><summary>Request a quotation</summary><form className="create-form" action={(form) => submitEnquiry(form, product)}>
                   <label>Business name<input name="business_name" required /></label>
                   <label>GSTIN<input name="gstin" pattern="[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]" required /></label>
                   <label>Office location<input name="office_location" required /></label>
@@ -125,12 +133,12 @@ export function PublicCatalogue({ slug }: { slug: string }) {
                   <label>Quantity<input name="quantity" type="number" min="0.01" step="0.01" required /></label>
                   <label>Quantity basis<select name="quantity_unit"><option>METRE</option><option>TAKA</option><option>ROLL</option></select></label>
                   <label>Message<textarea name="message" /></label>
-                  <button className="button">Send enquiry</button>
-                </form>
+                  <Button label="Send enquiry" variant="primary" type="submit" />
+                </form></details>
               ) : <p>Enquiries are currently disabled.</p>}
-              <a className="button secondary" href={`/catalogue/${slug}/${String(product.catalogue_product_id)}`}>View details</a>
-              <button className="button secondary" type="button" onClick={() => shareProduct(product)}>Share</button>
-            </article>
+              <Button label="View details" variant="secondary" as={Link} href={`/catalogue/${slug}/${String(product.catalogue_product_id)}`} />
+              <Button label="Share" variant="secondary" onClick={() => shareProduct(product)} />
+            </Card>
           );
         })}
         {products.length === 0 && !error && <p className="state">No published products available.</p>}

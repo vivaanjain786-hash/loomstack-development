@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Card } from "@astryxdesign/core/Card";
 import { AppShell } from "@/components/AppShell";
 import { apiFetch } from "@/lib/api";
 
@@ -33,13 +34,13 @@ export default function DashboardPage() {
   return (
     <AppShell title="Operations dashboard">
       {error && <p className="state error">{error}</p>}
-      <p className="status">API status: <strong>{status}</strong></p>
+      <div className="dashboard-hero"><div><h2>Textile operations, in focus.</h2><p>Track procurement, customers and fabric inventory from one workspace.</p></div><p className="status">API status: <strong>{status}</strong></p></div>
       <section className="metric-grid">
         {Object.entries(counts).map(([label, value]) => (
-          <article className="metric" key={label}>
+          <Card className="metric" key={label}>
             <strong>{value}</strong>
             <span>{label}</span>
-          </article>
+          </Card>
         ))}
       </section>
     </AppShell>
