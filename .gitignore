@@ -31,4 +31,7 @@ build/
 ExportBlock-04cd44aa-7d3a-490b-b968-e6608df1b51d.zip
 ExportBlock-04cd44aa-7d3a-490b-b968-e6608df1b51d/
 mobile/.localapp/
+mobile/android/.gradle/
+mobile/android/local.properties
+mobile/android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
 web/tsconfig.tsbuildinfo
