@@ -1,0 +1,1005 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  />
+  <title>LoomStack • Experience lab</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      font: 15px/1.5 system-ui;
+      color: #242e2a;
+      background: var(--paper);
+      --ink: #183c32;
+      --paper: #f7f4ed;
+      --gold: #ddc89d;
+      --soft: #e5ede5;
+    }
+    body.meghaji {
+      --ink: #692f3a;
+      --paper: #f5ede5;
+      --soft: #f3e6e2;
+      --gold: #e7c59a;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+      border: 0;
+      background: transparent;
+      padding: 10px 13px;
+      border-radius: 9px;
+      min-height: 44px;
+      min-width: 0;
+    }
+    button,
+    select {
+      cursor: pointer;
+    }
+    button:hover {
+      box-shadow: inset 0 0 0 2px #9997;
+    }
+    button {
+      text-align: left;
+    }
+    input,
+    select,
+    .border {
+      border: 1px solid #ccc;
+      background: white;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font: normal 40px Georgia;
+      color: var(--ink);
+    }
+    h2 {
+      font-size: 18px;
+    }
+    small,
+    .muted {
+      color: #647068;
+      font-size: 13px;
+    }
+    small {
+      display: block;
+    }
+    .row,
+    header,
+    footer,
+    .lab,
+    .line,
+    .nav {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+    }
+    .spread,
+    .line,
+    header,
+    .lab {
+      justify-content: space-between;
+    }
+    .lab {
+      background: #202725;
+      color: white;
+      padding: 7px 3%;
+      font-size: 13px;
+    }
+    .lab select {
+      color: white;
+      background: #313b37;
+      border: 0;
+    }
+    .lab b {
+      letter-spacing: 2px;
+    }
+    .lab span {
+      color: #d6dacf;
+    }
+    header {
+      padding: 16px 3%;
+      background: white;
+      border-bottom: 1px solid #ddd;
+    }
+    .logo {
+      font: bold 23px Georgia;
+      color: var(--ink);
+    }
+    .mark {
+      background: var(--ink);
+      color: var(--gold);
+      padding: 10px;
+      border-radius: 12px;
+      font: italic bold 21px Georgia;
+    }
+    header input {
+      width: 34vw;
+      background: #fafaf8;
+    }
+    .shell {
+      display: grid;
+      grid-template-columns: 220px 1fr;
+      min-height: calc(100vh - 135px);
+    }
+    aside {
+      padding: 26px 15px;
+      background: var(--ink);
+      color: white;
+    }
+    aside button {
+      width: 100%;
+      margin-bottom: 4px;
+    }
+    aside small {
+      padding: 12px;
+      color: var(--gold);
+      letter-spacing: 2px;
+      font-size: 11px;
+    }
+    aside .on {
+      background: #ffffff24;
+    }
+    .ico {
+      display: inline-block;
+      width: 30px;
+      font-size: 18px;
+    }
+    main {
+      padding: 32px 3vw;
+      min-width: 0;
+    }
+    main > * + *,
+    section > * + *,
+    dialog > * + * {
+      margin-top: 18px;
+    }
+    .cards,
+    .grid,
+    .split {
+      display: grid;
+      gap: 16px;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    .split {
+      grid-template-columns: 2fr 1fr;
+    }
+    .box,
+    .cards button,
+    .tile {
+      background: white;
+      border: 1px solid #dedfd8;
+      border-radius: 16px;
+      padding: 20px;
+    }
+    .cards strong {
+      display: block;
+      font: 34px Georgia;
+      color: var(--ink);
+      margin: 10px 0;
+    }
+    .pill {
+      display: inline-block;
+      color: var(--ink);
+      background: var(--soft);
+      padding: 5px 10px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .warn {
+      background: #fcf0d7;
+      color: #89530e;
+    }
+    .primary,
+    .nav .on {
+      background: var(--ink);
+      color: white;
+    }
+    .line {
+      border-top: 1px solid #eee;
+      padding: 15px 0;
+      width: 100%;
+      border-radius: 0;
+    }
+    .line > span:first-child {
+      flex: 1;
+    }
+    .link {
+      color: var(--ink);
+      font-weight: 600;
+    }
+    .nav {
+      justify-content: center;
+      background: white;
+      padding: 10px;
+      flex-wrap: wrap;
+    }
+    .nav button {
+      font-size: 14px;
+    }
+    .hero {
+      background: var(--ink);
+      color: white;
+      border-radius: 20px;
+      display: grid;
+      grid-template-columns: 3fr 2fr;
+      overflow: hidden;
+    }
+    .hero > div:first-child {
+      padding: 36px;
+    }
+    .hero h1 {
+      color: white;
+      margin: 12px 0;
+    }
+    .hero button {
+      background: var(--gold);
+      color: #252a27;
+      margin-top: 18px;
+    }
+    .hero .cloth {
+      height: auto;
+      min-height: 180px;
+    }
+    .cloth {
+      height: 180px;
+      background:
+        linear-gradient(
+          110deg,
+          #fff3,
+          #0002 25%,
+          transparent 40%,
+          #0003 58%,
+          #fff2 78%,
+          #0002
+        ),
+        repeating-linear-gradient(0deg, #fff2 0 1px, transparent 1px 3px),
+        repeating-linear-gradient(90deg, #0002 0 1px, transparent 1px 3px),
+        var(--pattern);
+      background-color: var(--shade);
+    }
+    .tile {
+      padding: 0;
+      overflow: hidden;
+    }
+    .tile button {
+      width: 100%;
+    }
+    .tile .cloth {
+      width: 100%;
+      border-radius: 0;
+    }
+    .tile b {
+      display: block;
+      font: 20px Georgia;
+    }
+    .tile .save {
+      border-top: 1px solid #eee;
+      color: var(--ink);
+    }
+    dialog {
+      padding: 26px;
+      border: 0;
+      width: min(510px, 100%);
+      margin: 0 0 0 auto;
+      max-width: 100%;
+      height: 100dvh;
+      max-height: 100dvh;
+      color: inherit;
+    }
+    dialog::backdrop {
+      background: #101a1877;
+    }
+    dialog input {
+      width: 100%;
+    }
+    dialog label {
+      display: block;
+    }
+    .foot {
+      margin-top: 35px;
+      color: #69746d;
+      font-size: 12px;
+    }
+    footer,
+    .phone {
+      display: none;
+    }
+    .bars {
+      display: flex;
+      height: 9px;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #eee;
+      margin-top: 8px;
+    }
+    .bars i {
+      background: var(--ink);
+    }
+    .bars:nth-child(odd) i {
+      opacity: 0.65;
+    }
+    @media (max-width: 1050px) {
+      .grid,
+      .cards {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .split {
+        grid-template-columns: 1fr;
+      }
+      .shell {
+        grid-template-columns: 185px 1fr;
+      }
+    }
+    @media (max-width: 759px) {
+      aside,
+      .nav,
+      .wide,
+      .lab span {
+        display: none;
+      }
+      .phone {
+        display: block;
+      }
+      .shell {
+        display: block;
+      }
+      .lab {
+        gap: 3px;
+        padding: 5px 10px;
+      }
+      .lab select {
+        font-size: 12px;
+        padding: 5px;
+      }
+      .lab b {
+        font-size: 10px;
+        letter-spacing: 1px;
+      }
+      header {
+        flex-wrap: wrap;
+        padding: 12px 16px;
+        gap: 7px;
+      }
+      header input {
+        width: 100%;
+        order: 3;
+        font-size: 16px;
+      }
+      .logo {
+        font-size: 20px;
+      }
+      main {
+        padding: 22px 15px 105px;
+      }
+      h1 {
+        font-size: 30px;
+      }
+      .box,
+      .cards button {
+        padding: 14px;
+      }
+      .grid,
+      .cards,
+      .row,
+      .line {
+        gap: 9px;
+      }
+      .line {
+        font-size: 14px;
+      }
+      .cards strong {
+        font-size: 28px;
+      }
+      .cards button {
+        font-size: 14px;
+      }
+      .hero {
+        grid-template-columns: 3fr 1fr;
+      }
+      .hero > div:first-child {
+        padding: 19px;
+      }
+      .hero h1 {
+        font-size: 26px;
+      }
+      .hero p {
+        font-size: 13px;
+      }
+      .cloth {
+        height: 138px;
+      }
+      .tile b {
+        font-size: 17px;
+      }
+      .tile button {
+        padding: 9px;
+      }
+      .tile small {
+        font-size: 11px;
+      }
+      footer {
+        display: flex;
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        background: white;
+        border-top: 1px solid #ddd;
+        padding: 6px 2px calc(6px + env(safe-area-inset-bottom));
+        gap: 0;
+      }
+      footer button {
+        flex: 1;
+        text-align: center;
+        font-size: 11px;
+        padding: 5px 1px;
+      }
+      footer .on {
+        background: var(--soft);
+        color: var(--ink);
+        font-weight: bold;
+      }
+      .ico {
+        display: block;
+        width: auto;
+      }
+      .pill {
+        font-size: 11px;
+        padding: 5px 7px;
+      }
+      dialog {
+        padding: 20px;
+      }
+      .row {
+        flex-wrap: wrap;
+      }
+    }
+  </style>
+  <div class="lab">
+    <b>PREVIEW</b><span>Sample data · No live updates</span>
+    <div>
+      <select id="role" aria-label="Audience">
+        <option>Business</option>
+        <option>Customer</option>
+      </select>
+      <select id="brand" aria-label="Company">
+        <option>Solo Fashion</option>
+        <option>Meghaji &amp; Co.</option>
+      </select>
+    </div>
+  </div>
+  <div id="app"></div>
+  <dialog id="panel"></dialog>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      role = $("role"),
+      brand = $("brand"),
+      panel = $("panel");
+    let buyer = false,
+      company = 0,
+      page = "Home",
+      draft = null,
+      filter = "All",
+      query = "";
+    const saved = [new Set([1]), new Set([2])];
+    const staff = [
+      "Home",
+      "Enquiries",
+      "Orders",
+      "Stock",
+      "More",
+      "Purchase & mills",
+      "Billing",
+      "Dispatch",
+      "Accounting",
+      "Reports",
+      "Administration",
+    ];
+    const customer = [
+      "Home",
+      "Catalogue",
+      "Saved",
+      "Enquiries",
+      "Account",
+      "Orders",
+      "Documents",
+      "Notifications",
+      "My business",
+      "Help",
+    ];
+    const icons = ["⌂", "◫", "▤", "▥", "•••", "◇", "▧", "↗︎", "◎", "◩", "⚙︎"];
+    const fabrics = [
+      "Cedar check",
+      "Sand twill",
+      "Indigo stripe",
+      "Rose linen",
+      "Ochre grid",
+      "Slate dobby",
+      "Plum check",
+      "Pearl stripe",
+    ];
+    const colors = [
+      "#366054",
+      "#ccb495",
+      "#3d5473",
+      "#b46e61",
+      "#bc904c",
+      "#637c7f",
+      "#754358",
+      "#ddd1bc",
+    ];
+    function fabric(i) {
+      return fabrics[(i + company * 4) % 8];
+    }
+    function ref(i) {
+      return (company ? "MC" : "SF") + "-" + (2401 + i);
+    }
+    function cloth(i) {
+      const n = (i + company * 4) % 8;
+      const stripes =
+        "repeating-linear-gradient(90deg,#fff5 0 2px,transparent 2px 15px,#0002 15px 17px,transparent 17px 33px)";
+      const pattern = [
+        stripes + "," + stripes.replace("90deg", "0deg"),
+        "repeating-linear-gradient(45deg,#fff2 0 2px,transparent 2px 6px)",
+        stripes,
+        "linear-gradient(#fff1,#0001)",
+      ][n % 4];
+      return 'style="--shade:' + colors[n] + ";--pattern:" + pattern + '"';
+    }
+    function button(label, action, css = "") {
+      return (
+        '<button class="' +
+        css +
+        '" onclick="' +
+        action +
+        '">' +
+        label +
+        "</button>"
+      );
+    }
+    function goBtn(name, label = name, css = "") {
+      return button(label, "go('" + name + "')", css);
+    }
+    function go(name) {
+      page = name;
+      query = "";
+      filter = "All";
+      panel.close();
+      render();
+      window.scrollTo(0, 0);
+    }
+    function switchContext() {
+      if (
+        draft &&
+        !confirm("Discard the unsent enquiry draft before switching?")
+      ) {
+        role.selectedIndex = +buyer;
+        brand.selectedIndex = company;
+        return;
+      }
+      draft = null;
+      buyer = !!role.selectedIndex;
+      company = brand.selectedIndex;
+      document.body.className = company ? "meghaji" : "";
+      go("Home");
+    }
+    role.onchange = brand.onchange = switchContext;
+    function show(title, body) {
+      panel.innerHTML =
+        '<div class="row spread"><h2>' +
+        title +
+        "</h2>" +
+        button("Close", "panel.close()", "border") +
+        "</div><small>" +
+        brand.value +
+        " · Sample data</small>" +
+        body;
+      if (!panel.open) panel.showModal();
+      panel.scrollTop = 0;
+    }
+    function menus() {
+      let names = buyer ? customer : staff;
+      return names.map((n, i) =>
+        goBtn(
+          n,
+          '<span class="ico">' + icons[i] + "</span>" + n,
+          page === n ? "on" : "",
+        ),
+      );
+    }
+    function render() {
+      const nav = menus();
+      $("app").innerHTML =
+        '<header><div class="row"><span class="mark">' +
+        (company ? "M" : "S") +
+        '</span><div class="logo">' +
+        brand.value +
+        '</div></div><input type="search" aria-label="Search designs and references" placeholder="Search designs or reference…" oninput="searchFor(this.value)"><div class="row">' +
+        goBtn("Notifications", "Updates", "border") +
+        goBtn(
+          buyer ? "Account" : "More",
+          buyer ? "Buyer" : "Staff",
+          "primary",
+        ) +
+        "</div></header>" +
+        (buyer
+          ? '<div class="nav">' +
+            nav.filter((_, i) => i !== 4).join("") +
+            "</div>"
+          : '<div class="shell"><aside><small>WORKSPACE</small>' +
+            nav.filter((_, i) => i !== 4).join("") +
+            "</aside>") +
+        '<main id="content"></main>' +
+        (buyer ? "" : "</div>") +
+        "<footer>" +
+        nav.slice(0, 5).join("") +
+        "</footer>";
+      draw();
+    }
+    function searchFor(v) {
+      filter = "All";
+      query = v.trim().toLowerCase();
+      draw();
+    }
+    function matches(i) {
+      return (fabric(i) + " " + ref(i)).toLowerCase().includes(query);
+    }
+    function empty() {
+      return '<p class="box">No matching records. Try a different design or reference.</p>';
+    }
+    function records(type) {
+      const states = {
+        Enquiries: ["Awaiting review", "Quoted", "Response due", "New"],
+        Orders: ["Approved", "Allocated", "Pending approval", "Dispatched"],
+        Stock: ["Available", "Low stock", "Incoming", "Available"],
+        "Purchase & mills": ["Sent", "Confirmed", "Received", "Draft"],
+        Billing: ["Issued", "Paid", "Due", "Issued"],
+        Dispatch: ["LR pending", "In transit", "Delivered", "Ready"],
+        Accounting: ["Posted", "Draft", "Posted", "Posted"],
+        Documents: ["Invoice", "Order", "Dispatch note", "Invoice"],
+        Notifications: [
+          "New enquiry",
+          "Stock alert",
+          "Order update",
+          "Dispatch update",
+        ],
+      };
+      return Array.from({ length: 4 }, (_, i) => ({
+        i,
+        status: (buyer && ["Notifications", "Enquiries"].includes(type)
+          ? ["Under review", "Quote ready", "Response due", "Submitted"]
+          : states[type] || states.Orders)[i],
+        qty: [120, 32, 85, 240][i] + 10 * company,
+      }));
+    }
+    function list(type) {
+      const rows = records(type).filter(
+        (r) => matches(r.i) && (filter === "All" || r.status === filter),
+      );
+      return (
+        rows
+          .map(({ i, status, qty }) =>
+            button(
+              "<span><b>" +
+                fabric(i) +
+                "</b><small>" +
+                ref(i) +
+                " · " +
+                qty +
+                ' m</small></span><span class="pill ' +
+                (i === 0 ? "warn" : "") +
+                '">' +
+                status +
+                "</span> ›",
+              "inspect('" + type + "'," + i + ")",
+              "line",
+            ),
+          )
+          .join("") || empty()
+      );
+    }
+    function inspect(type, i) {
+      const r = records(type)[i];
+      show(
+        type + " / " + ref(i),
+        '<div class="cloth" ' +
+          cloth(i) +
+          "></div><h2>" +
+          fabric(i) +
+          '</h2><p class="pill">' +
+          r.status +
+          "</p><p>Quantity · " +
+          r.qty +
+          " m</p><hr><p>" +
+          ({
+            Enquiries:
+              "Availability must be confirmed. A response does not approve an order or reserve stock.",
+            Orders: "Owner approval precedes stock allocation.",
+            Stock:
+              "Availability comes from stock movements. Incoming supply is separate.",
+            Billing: "Invoice issue does not reduce stock.",
+            Dispatch:
+              "Transport handover and customer acknowledgement are separate events.",
+            Accounting: "Posted entries require balanced debits and credits.",
+            Documents:
+              "Only documents belonging to the signed-in customer are shown.",
+            Notifications: "Check the linked record for the latest status.",
+          }[type] || "Confirm mill quantities before recording receipt.") +
+          "</p>" +
+          goBtn(
+            buyer ? "Catalogue" : "Stock",
+            buyer ? "Browse designs" : "Check stock",
+            "primary",
+          ),
+      );
+    }
+    function overview() {
+      const metrics = ["Enquiries", "Orders", "Stock", "Dispatch"];
+      return (
+        '<div class="cards">' +
+        metrics
+          .map((name, i) =>
+            goBtn(
+              name,
+              name +
+                " ↗︎<strong>" +
+                ([4, 4, 477, 4][i] + (i === 2 ? 40 * company : 0)) +
+                (i === 2 ? " m" : "") +
+                "</strong><small>" +
+                [
+                  "1 response due",
+                  "1 pending approval",
+                  "Across 4 designs",
+                  "1 LR pending",
+                ][i] +
+                "</small>",
+            ),
+          )
+          .join("") +
+        '</div><div class="split"><section class="box"><div class="row spread"><h2>Enquiry queue</h2>' +
+        goBtn("Enquiries", "View all →", "link") +
+        "</div>" +
+        list("Enquiries") +
+        "</section>" +
+        stockChart() +
+        "</div>"
+      );
+    }
+    function stockChart() {
+      return (
+        '<section class="box"><h2>Stock by design</h2><small>Recorded quantities · metres</small>' +
+        records("Stock")
+          .map(
+            ({ i, qty }) =>
+              '<div><div class="row spread"><span>' +
+              fabric(i) +
+              "</span><b>" +
+              qty +
+              '</b></div><div class="bars"><i style="width:' +
+              qty / 2.5 +
+              '%"></i></div></div>',
+          )
+          .join("") +
+        goBtn("Stock", "Inspect stock →", "link") +
+        "</section>"
+      );
+    }
+    function products() {
+      let ids = [0, 1, 2, 3].filter(
+        (i) =>
+          matches(i) &&
+          (page !== "Saved" || saved[company].has(i)) &&
+          (filter === "All" || filter === fabric(i)),
+      );
+      if (!ids.length)
+        return page === "Saved" && !saved[company].size
+          ? '<p class="box">Your shortlist is empty. ' +
+              goBtn("Catalogue", "Browse fabrics →", "link") +
+              "</p>"
+          : empty();
+      return (
+        '<div class="grid">' +
+        ids
+          .map(
+            (i) =>
+              '<div class="tile"><button aria-label="View ' +
+              fabric(i) +
+              '" class="cloth" ' +
+              cloth(i) +
+              ' onclick="detail(' +
+              i +
+              ')"></button>' +
+              button(
+                "<b>" +
+                  fabric(i) +
+                  "</b><small>" +
+                  ref(i) +
+                  " · View details</small>",
+                "detail(" + i + ")",
+              ) +
+              button(
+                saved[company].has(i) ? "♥ Saved" : "♡ Save",
+                "toggle(" + i + ")",
+                "save",
+              ) +
+              "</div>",
+          )
+          .join("") +
+        "</div>"
+      );
+    }
+    function toggle(i) {
+      const set = saved[company];
+      if (set.has(i)) set.delete(i);
+      else set.add(i);
+      draw();
+    }
+    function detail(i) {
+      show(
+        fabric(i),
+        '<div class="cloth" ' +
+          cloth(i) +
+          "></div><p>Design " +
+          ref(i) +
+          "</p><p>Catalogue samples illustrate the weave. Ask for current availability before placing an order.</p>" +
+          button("Request availability", "start(" + i + ")", "primary"),
+      );
+    }
+    function start(i) {
+      if (draft && draft.i !== i && !confirm("Discard your current draft?"))
+        return;
+      if (!draft || draft.i !== i) draft = { i, q: "", unit: "METRE" };
+      edit();
+    }
+    function edit() {
+      show(
+        "1 / 2 · Request availability",
+        "<h2>" +
+          fabric(draft.i) +
+          '</h2><form id="form"><label>Quantity<input id="qty" type="number" required></label><br><label>Unit <select id="unit"><option>METRE</option><option>ROLL</option><option>TAKA</option></select></label><p class="muted">Rolls and takas require whole numbers.</p><br><button class="primary">Review enquiry →</button></form>',
+      );
+      const q = $("qty"),
+        u = $("unit");
+      q.value = draft.q;
+      u.value = draft.unit;
+      u.onchange = () => {
+        draft.unit = u.value;
+        q.step = u.value === "METRE" ? "any" : "1";
+        q.min = u.value === "METRE" ? "0" : "1";
+        validate();
+      };
+      function validate() {
+        draft.q = q.value;
+        q.setCustomValidity(+q.value > 0 ? "" : "Enter a positive quantity.");
+      }
+      q.oninput = validate;
+      u.onchange();
+      $("form").onsubmit = (e) => {
+        e.preventDefault();
+        show(
+          "2 / 2 · Review draft",
+          "<h2>" +
+            fabric(draft.i) +
+            "</h2><p>" +
+            ref(draft.i) +
+            " · " +
+            Number(draft.q) +
+            " " +
+            draft.unit +
+            "</p><p>Preview only. Nothing has been sent or reserved. An order requires owner approval.</p>" +
+            button("Edit", "edit()", "border") +
+            " " +
+            button("Keep draft", "panel.close();draw()", "primary") +
+            " " +
+            button("Discard", "draft=null;panel.close();draw()"),
+        );
+      };
+    }
+    panel.onclose = () => draw();
+    function filters(items) {
+      return (
+        '<select aria-label="Filter results" onchange="filter=this.value;draw()">' +
+        ["All", ...new Set(items)]
+          .map(
+            (x) =>
+              "<option " +
+              (filter === x ? "selected" : "") +
+              ">" +
+              x +
+              "</option>",
+          )
+          .join("") +
+        "</select>"
+      );
+    }
+    function draw() {
+      const target = $("content"),
+        home = page === "Home",
+        catalogue = buyer && ["Catalogue", "Saved"].includes(page);
+      let html =
+        '<div class="row spread"><h1>' +
+        (home ? (buyer ? "Your showroom" : "Operations overview") : page) +
+        "</h1>" +
+        (home && !buyer
+          ? goBtn("Orders", "Review orders →", "primary wide")
+          : "") +
+        "</div>";
+      if (draft)
+        html += button(
+          "Resume unsent draft · " + fabric(draft.i) + " →",
+          "edit()",
+          "border",
+        );
+      if (query)
+        html +=
+          "<small>Matching " +
+          (buyer ? "designs" : "stock records") +
+          "</small>" +
+          (buyer ? products() : list("Stock"));
+      else if (home && buyer)
+        html +=
+          '<div class="hero"><div><small style="color:var(--gold)">THE FABRIC EDIT</small><h1>' +
+          fabric(0) +
+          "</h1><p>Explore the weave and request availability.</p>" +
+          button("Explore design →", "detail(0)") +
+          '</div><div class="cloth" ' +
+          cloth(0) +
+          '></div></div><div class="row spread"><h2>Featured fabrics</h2>' +
+          goBtn("Catalogue", "View all →", "link") +
+          "</div>" +
+          products();
+      else if (home) html += overview();
+      else if (catalogue)
+        html +=
+          '<div class="row spread"><small>Saving a design does not reserve stock.</small>' +
+          filters([0, 1, 2, 3].map(fabric)) +
+          "</div>" +
+          products();
+      else if (["More", "Account"].includes(page))
+        html +=
+          '<section class="box">' +
+          (buyer ? customer.slice(5) : staff.slice(5).concat("Notifications"))
+            .map((n) => goBtn(n, n + " →", "line"))
+            .join("") +
+          "</section>";
+      else if (page === "Reports") html += stockChart();
+      else if (["My business", "Help", "Administration"].includes(page))
+        html +=
+          '<section class="box"><h2>' +
+          brand.value +
+          "</h2><p>" +
+          {
+            "My business":
+              "Business identity · GST details · Addresses · Password and authenticator MFA",
+            Help: "To request fabric, open a design in the catalogue and choose Request availability. A quote requires review before ordering.",
+            Administration:
+              "Company membership · Roles · Access history · Audit events",
+          }[page] +
+          "</p><small>Preview only · No account changes available.</small></section>";
+      else
+        html +=
+          '<section class="box"><div class="row spread"><h2>Records</h2>' +
+          filters(records(page).map((r) => r.status)) +
+          "</div>" +
+          list(page) +
+          "</section>";
+      target.innerHTML =
+        html +
+        '<div class="foot">LoomStack / ' +
+        brand.value +
+        " · Illustrative data only · No live transactions</div>";
+    }
+    render();
+  </script>
+</html>
