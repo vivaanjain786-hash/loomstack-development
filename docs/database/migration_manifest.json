@@ -655,7 +655,7 @@
     {
       "migration_id": "20270101_operational_security_hardening",
       "path": "docs/database/20270101_operational_security_hardening.sql",
-      "sha256": "c49d4d2f94c7679ba1d1729296d47b7965e3754a7b3d23b1a54b079759082746",
+      "sha256": "a5030d601a90ee5a7666a824b6db200b5a88548153853fd7af166985eabd4949",
       "depends_on": [
         "20261226_signed_context_customer_rls",
         "20261226_signed_context_tenant_write_scope",
@@ -682,7 +682,7 @@
     {
       "migration_id": "20270101_customer_portal_onboarding",
       "path": "docs/database/20270101_customer_portal_onboarding.sql",
-      "sha256": "a3eeaf1d2a86352a9f7416fa8970b1a66504c680ed217ace48619c43ccdec36e",
+      "sha256": "5fad7ce50a3b9f5c6c1b707f4c82d7212d3a070c60be3b5940e70a624a915f1d",
       "depends_on": [
         "20270101_operational_security_hardening"
       ],
@@ -692,6 +692,21 @@
       "replaces_functions": [
         "claim_customer_portal_invitation"
       ],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270101_provisional_policies_and_audit",
+      "path": "docs/database/20270101_provisional_policies_and_audit.sql",
+      "sha256": "017b0eb9fd53448aaf36819607395222df74b3862d96d516fedc2062e68f2311",
+      "depends_on": [
+        "20270101_tally_staging",
+        "20270101_accounting_reporting_and_helpers",
+        "20270101_operational_security_hardening"
+      ],
+      "category": "accounting-policies-audit",
+      "mode": "apply",
+      "description": "Provisional policy registry (pending CA review), period reopen audit log, Tally staging RLS, and query indexes",
+      "replaces_functions": [],
       "creates_triggers": []
     }
   ]

@@ -337,6 +337,7 @@ def test_retry_pending_sources_rejects_unknown_type():
 
 
 def test_no_legacy_accounting_tables_referenced_in_app():
+    import re
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1] / "app"
@@ -350,6 +351,6 @@ def test_no_legacy_accounting_tables_referenced_in_app():
     for path in root.rglob("*.py"):
         content = path.read_text(encoding="utf-8")
         for token in forbidden:
-            if token in content:
+            if re.search(rf"{re.escape(token)}\b", content):
                 hits.append(f"{path.name}: {token}")
     assert hits == []

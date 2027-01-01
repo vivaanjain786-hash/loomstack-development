@@ -5,6 +5,7 @@ from app.errors import register_error_handlers
 from app.extensions import init_extensions
 from app.middleware import register_middleware
 from app.routes.accounting import accounting_bp
+from app.routes.accounting_extended import accounting_ext_bp
 from app.routes.auth import auth_bp, register_auth
 from app.routes.catalogue import catalogue_bp, public_catalogue_bp
 from app.routes.core_workflows import core_bp
@@ -31,6 +32,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     app.register_blueprint(health_bp, url_prefix="/api/v1/health")
     app.register_blueprint(master_bp, url_prefix="/api/v1")
     app.register_blueprint(accounting_bp, url_prefix="/api/v1")
+    app.register_blueprint(accounting_ext_bp, url_prefix="/api/v1")
     app.register_blueprint(operations_bp, url_prefix="/api/v1")
     app.register_blueprint(core_bp, url_prefix="/api/v1")
     app.register_blueprint(integrations_bp, url_prefix="/api/v1")
