@@ -94,7 +94,9 @@ def canonical_transition(journal_id, action):
         {"company": context.company_id, "journal": journal_id, "old": old, "new": new},
     ).mappings().one_or_none()
     if row is None:
-        return jsonify(error={"code": "INVALID_STATE", "message": "Journal unavailable for transition"}), 409
+        return jsonify(error={
+            "code": "INVALID_STATE", "message": "Journal unavailable for transition"
+        }), 409
     return jsonify(dict(row))
 
 
@@ -114,7 +116,9 @@ def canonical_reversal(journal_id):
         if not reason:
             raise ValueError("Missing reason")
     except (ValueError, TypeError):
-        return jsonify(error={"code": "VALIDATION_ERROR", "message": "Period, date and reason required"}), 400
+        return jsonify(error={
+            "code": "VALIDATION_ERROR", "message": "Period, date and reason required"
+        }), 400
     reversal_id = connection.execute(
         text("SELECT public.request_journal_reversal(:company,:journal,:period,:day,:reason)"),
         {"company": context.company_id, "journal": journal_id, "period": period,
@@ -1049,18 +1053,24 @@ def canonical_create_draft():
         if sum(x[1] for x in lines) != sum(x[2] for x in lines):
             raise ValueError("Unbalanced")
     except (KeyError, ValueError, TypeError, AttributeError, InvalidOperation):
-        return jsonify(error={"code": "VALIDATION_ERROR", "message": "Valid period, date, key and balanced lines required"}), 400
+        return jsonify(error={
+            "code": "VALIDATION_ERROR",
+            "message": "Valid period, date, key and balanced lines required"
+        }), 400
     journal = connection.execute(text("""
-        INSERT INTO public.journal_entry(company_id,period_id,accounting_date,voucher_type,source_key,origin,narration)
+        INSERT INTO public.journal_entry(
+            company_id,period_id,accounting_date,voucher_type,source_key,origin,narration)
         VALUES (:company,:period,:day,'MANUAL',:key,'NATIVE',:narration)
         ON CONFLICT(company_id,source_key) DO NOTHING RETURNING journal_id
     """), {"company": context.company_id,"period":period,"day":day,
-           "key":"manual:"+key,"narration":str(payload.get("narration") or "")}).scalar_one_or_none()
+           "key":"manual:"+key,
+           "narration":str(payload.get("narration") or "")}).scalar_one_or_none()
     if journal is None:
         return jsonify(error={"code":"DUPLICATE_KEY","message":"Journal key already exists"}),409
     for number, (account,debit,credit) in enumerate(lines,1):
         connection.execute(text("""
-            INSERT INTO public.journal_entry_line(company_id,journal_id,line_no,account_id,debit,credit)
+            INSERT INTO public.journal_entry_line(
+                company_id,journal_id,line_no,account_id,debit,credit)
             VALUES (:company,:journal,:number,:account,:debit,:credit)
         """), {"company":context.company_id,"journal":journal,"number":number,
                "account":account,"debit":debit,"credit":credit})
@@ -1074,8 +1084,12 @@ def _canonical_outstanding(kind):
         return _denied()
     # Identifiers are selected exclusively from fixed server-side constants.
     table, allocation, item, invoice = {
-        "receivable": ("accounting_receivable", "receivable_allocation", "receivable_id", "invoice_id"),
-        "payable": ("accounting_payable", "payable_allocation", "payable_id", "supplier_invoice_id"),
+        "receivable": (
+            "accounting_receivable", "receivable_allocation", "receivable_id", "invoice_id"
+        ),
+        "payable": (
+            "accounting_payable", "payable_allocation", "payable_id", "supplier_invoice_id"
+        ),
     }[kind]
     rows = connection.execute(text(f"""
         SELECT s.{item},s.{invoice},s.journal_id,s.due_date,s.original_amount,
