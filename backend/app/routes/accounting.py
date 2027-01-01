@@ -1067,3 +1067,41 @@ def canonical_create_draft():
                "account":account,"debit":debit,"credit":credit})
     return jsonify(journal_id=str(journal),status="DRAFT"),201
 
+
+
+def _canonical_outstanding(kind):
+    context, connection, allowed = _canonical_context("READ")
+    if not allowed:
+        return _denied()
+    # Identifiers are selected exclusively from fixed server-side constants.
+    table, allocation, item, invoice = {
+        "receivable": ("accounting_receivable", "receivable_allocation", "receivable_id", "invoice_id"),
+        "payable": ("accounting_payable", "payable_allocation", "payable_id", "supplier_invoice_id"),
+    }[kind]
+    rows = connection.execute(text(f"""
+        SELECT s.{item},s.{invoice},s.journal_id,s.due_date,s.original_amount,
+               COALESCE(a.allocated,0) AS allocated_amount,
+               s.original_amount-COALESCE(a.allocated,0) AS outstanding_amount
+        FROM public.{table} s
+        JOIN public.journal_entry j USING(company_id,journal_id)
+        LEFT JOIN (
+            SELECT company_id,{item},SUM(amount) AS allocated
+            FROM public.{allocation} WHERE company_id=:company
+            GROUP BY company_id,{item}
+        ) a USING(company_id,{item})
+        WHERE s.company_id=:company AND j.status='POSTED'
+        ORDER BY s.due_date NULLS LAST,s.{item}
+    """), {"company": context.company_id}).mappings()
+    return jsonify([dict(row) for row in rows])
+
+
+@accounting_bp.get("/accounting/v2/receivables")
+@require_internal_company
+def canonical_receivables():
+    return _canonical_outstanding("receivable")
+
+
+@accounting_bp.get("/accounting/v2/payables")
+@require_internal_company
+def canonical_payables():
+    return _canonical_outstanding("payable")
