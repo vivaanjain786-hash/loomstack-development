@@ -117,11 +117,22 @@ class SandboxGstVerificationAdapter:
 
 def provider_readiness_matrix() -> dict[str, dict[str, object]]:
     """Return honest live vs sandbox readiness without exposing secret values."""
+    from integrations.gmail_sender import gmail_sender_readiness
+
+    gmail_cfg = {
+        "GMAIL_SEND_TOKEN_FILE": os.getenv("GMAIL_SEND_TOKEN_FILE", ""),
+        "GMAIL_SENDER_EMAIL": os.getenv("GMAIL_SENDER_EMAIL", ""),
+        "GMAIL_SENDER_NAME": os.getenv("GMAIL_SENDER_NAME", ""),
+        "GMAIL_COMPANY_SENDERS_JSON": os.getenv("GMAIL_COMPANY_SENDERS_JSON", ""),
+    }
+    email_status = gmail_sender_readiness(gmail_cfg)
     return {
         "email": {
-            "configured": bool(os.getenv("SMTP_HOST") or os.getenv("GMAIL_OAUTH_CREDENTIALS")),
-            "mode": "SANDBOX",
-            "statutory_or_live_delivery": False,
+            "configured": bool(email_status["configured"]),
+            "mode": email_status["mode"],
+            "status": email_status["status"],
+            "sender_email": email_status.get("sender_email"),
+            "statutory_or_live_delivery": bool(email_status["configured"]),
         },
         "whatsapp": {
             "configured": bool(

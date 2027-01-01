@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'api_client.dart';
 import 'auth_screens.dart';
+import 'session_storage.dart';
 
 /// Separate customer self-registration screen.
 /// Issues a pre-membership customer session so the customer can verify
@@ -42,7 +45,7 @@ class _CustomerRegisterPageState extends State<CustomerRegisterPage> {
       _error = null;
     });
     try {
-      await widget.api.registerCustomer(
+      final data = await widget.api.registerCustomer(
         fullName: _name.text.trim(),
         email: _email.text.trim().toLowerCase(),
         phone: _phone.text.trim(),
@@ -52,7 +55,12 @@ class _CustomerRegisterPageState extends State<CustomerRegisterPage> {
       _password.clear();
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
-          builder: (_) => CustomerPortalOnboardingPage(api: widget.api),
+          builder: (_) => CustomerPortalOnboardingPage(
+            api: widget.api,
+            initialEmailChallengeId: data['verification_challenge_id']?.toString(),
+            initialEmailResendAfter: data['resend_after']?.toString(),
+            initialNotice: data['message']?.toString(),
+          ),
         ),
       );
     } on ApiException catch (e) {
@@ -173,11 +181,19 @@ class CustomerPortalOnboardingPage extends StatefulWidget {
   const CustomerPortalOnboardingPage({
     required this.api,
     this.initialClaimToken,
+    this.initialEmailChallengeId,
+    this.initialEmailResendAfter,
+    this.initialNotice,
+    this.storage,
     super.key,
   });
 
   final LoomStackApi api;
   final String? initialClaimToken;
+  final String? initialEmailChallengeId;
+  final String? initialEmailResendAfter;
+  final String? initialNotice;
+  final SessionStorage? storage;
 
   @override
   State<CustomerPortalOnboardingPage> createState() =>
@@ -186,6 +202,10 @@ class CustomerPortalOnboardingPage extends StatefulWidget {
 
 class _CustomerPortalOnboardingPageState
     extends State<CustomerPortalOnboardingPage> {
+  static final SessionStorage _sharedOnboardingState = MemorySessionStorage();
+
+  SessionStorage get _storage => widget.storage ?? _sharedOnboardingState;
+
   final _token = TextEditingController();
   final _email = TextEditingController();
   final _phone = TextEditingController();
@@ -205,6 +225,9 @@ class _CustomerPortalOnboardingPageState
   String? _phoneChallengeId;
   String? _mfaSecret;
   String? _claimedAccountId;
+  String? _emailSender;
+  int _emailCooldownSec = 0;
+  Timer? _cooldownTimer;
   List<String> _recoveryCodes = <String>[];
 
   String? _error;
@@ -213,18 +236,26 @@ class _CustomerPortalOnboardingPageState
   @override
   void initState() {
     super.initState();
+    _notice = widget.initialNotice;
     if (widget.initialClaimToken != null) {
       _token.text = widget.initialClaimToken!;
+    }
+    if (widget.initialEmailChallengeId != null &&
+        widget.initialEmailChallengeId!.isNotEmpty) {
+      _emailChallengeId = widget.initialEmailChallengeId;
+      _startCooldownFromIso(widget.initialEmailResendAfter);
+      _persistChallengeState();
     }
     if (widget.api.session == null || widget.api.session!.isEmpty) {
       _loading = false;
     } else {
-      _loadStatus();
+      _restoreChallengeState().then((_) => _loadStatus());
     }
   }
 
   @override
   void dispose() {
+    _cooldownTimer?.cancel();
     _token.dispose();
     _email.dispose();
     _phone.dispose();
@@ -232,6 +263,52 @@ class _CustomerPortalOnboardingPageState
     _phoneOtp.dispose();
     _mfaCode.dispose();
     super.dispose();
+  }
+
+  Future<void> _persistChallengeState() async {
+    if (_emailChallengeId != null) {
+      await _storage.writeSession('email_challenge_id', _emailChallengeId!);
+    }
+    if (widget.initialEmailResendAfter != null) {
+      await _storage.writeSession('email_resend_after', widget.initialEmailResendAfter!);
+    }
+  }
+
+  Future<void> _restoreChallengeState() async {
+    if (_emailChallengeId != null) return;
+    final savedId = await _storage.readSession('email_challenge_id');
+    final savedResend = await _storage.readSession('email_resend_after');
+    if (savedId != null && savedId.isNotEmpty) {
+      _emailChallengeId = savedId;
+      _startCooldownFromIso(savedResend);
+    }
+  }
+
+  void _startCooldownFromIso(String? iso) {
+    if (iso == null || iso.isEmpty) return;
+    final target = DateTime.tryParse(iso);
+    if (target == null) return;
+    final diff = target.difference(DateTime.now()).inSeconds;
+    if (diff > 0) {
+      _startCooldown(diff);
+    }
+  }
+
+  void _startCooldown(int seconds) {
+    _cooldownTimer?.cancel();
+    setState(() => _emailCooldownSec = seconds);
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_emailCooldownSec <= 1) {
+        timer.cancel();
+        setState(() => _emailCooldownSec = 0);
+      } else {
+        setState(() => _emailCooldownSec -= 1);
+      }
+    });
   }
 
   Future<void> _loadStatus() async {
@@ -250,6 +327,7 @@ class _CustomerPortalOnboardingPageState
         _phoneVerified = status['phone_verified'] == true;
         _mfaEnabled = status['mfa_enabled'] == true;
         _emailLive = (providers['email'] as Map?)?['configured'] == true;
+        _emailSender = (providers['email'] as Map?)?['sender_email']?.toString();
         _smsLive = (providers['whatsapp'] as Map?)?['configured'] == true ||
             (providers['sms'] as Map?)?['configured'] == true;
         if (widget.api.workspaces.isNotEmpty) {
@@ -279,12 +357,22 @@ class _CustomerPortalOnboardingPageState
       setState(() {
         if (channel == 'EMAIL') {
           _emailChallengeId = res['challenge_id']?.toString();
+          _startCooldownFromIso(res['resend_after']?.toString());
         } else {
           _phoneChallengeId = res['challenge_id']?.toString();
         }
         _notice = res['message']?.toString() ??
             'Verification challenge created (${res['provider_mode']}).';
       });
+      if (channel == 'EMAIL') {
+        await _persistChallengeState();
+        if (res['resend_after'] != null) {
+          await _storage.writeSession(
+            'email_resend_after',
+            res['resend_after'].toString(),
+          );
+        }
+      }
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {
@@ -313,6 +401,11 @@ class _CustomerPortalOnboardingPageState
       );
       if (!mounted) return;
       setState(() => _notice = '${channel == 'EMAIL' ? 'Email' : 'Mobile'} verified.');
+      if (channel == 'EMAIL') {
+        await _storage.clearAll();
+        _cooldownTimer?.cancel();
+        _emailChallengeId = null;
+      }
       await _loadStatus();
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -485,7 +578,15 @@ class _CustomerPortalOnboardingPageState
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Text(_email.text),
-                              if (!_emailLive)
+                              if (_emailLive && _emailSender != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    'Codes sent from $_emailSender (expires in 5 min)',
+                                    style: const TextStyle(color: LoomStackBrand.teal, fontSize: 12),
+                                  ),
+                                )
+                              else if (!_emailLive)
                                 const Padding(
                                   padding: EdgeInsets.only(top: 6),
                                   child: Text(
@@ -495,20 +596,33 @@ class _CustomerPortalOnboardingPageState
                                 ),
                               const SizedBox(height: 8),
                               OutlinedButton(
-                                onPressed: _busy ? null : () => _requestOtp('EMAIL'),
-                                child: const Text('Send email code'),
+                                onPressed: (_busy || _emailCooldownSec > 0)
+                                    ? null
+                                    : () => _requestOtp('EMAIL'),
+                                child: Text(
+                                  _emailCooldownSec > 0
+                                      ? 'Resend code in ${_emailCooldownSec}s'
+                                      : (_emailChallengeId != null
+                                          ? 'Resend email code'
+                                          : 'Send email code'),
+                                ),
                               ),
                               if (_emailChallengeId != null) ...[
                                 const SizedBox(height: 8),
                                 TextField(
                                   controller: _emailOtp,
                                   keyboardType: TextInputType.number,
-                                  decoration: const InputDecoration(labelText: '6-digit email code'),
+                                  maxLength: 6,
+                                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                                  decoration: const InputDecoration(
+                                    labelText: '6-digit email code',
+                                    counterText: '',
+                                  ),
                                 ),
                                 const SizedBox(height: 8),
                                 FilledButton(
                                   onPressed: _busy ? null : () => _confirmOtp('EMAIL'),
-                                  child: const Text('Confirm email'),
+                                  child: Text(_busy ? 'Verifying…' : 'Confirm email'),
                                 ),
                               ],
                             ],

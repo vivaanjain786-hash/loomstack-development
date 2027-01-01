@@ -88,8 +88,22 @@ def generate_otp_code(digits: int = 6) -> str:
     return f"{secrets.randbelow(10**digits):0{digits}d}"
 
 
-def hash_otp_code(user_id: str, channel: str, destination: str, code: str) -> str:
-    material = f"otp-v1:{user_id}:{channel.upper()}:{destination.strip().lower()}:{code.strip()}"
+def hash_otp_code(
+    user_id: str,
+    channel: str,
+    destination: str,
+    code: str,
+    *,
+    purpose: str = "EMAIL_VERIFY",
+    secret_key: str = "",
+) -> str:
+    """Compute a purpose-bound keyed HMAC-SHA256 OTP digest (never stores plaintext)."""
+    norm_dest = destination.strip().lower()
+    norm_purpose = purpose.strip().upper()
+    material = f"otp-v2:{user_id}:{norm_purpose}:{channel.upper()}:{norm_dest}:{code.strip()}"
+    if secret_key:
+        key = hashlib.sha256(f"loomstack-otp-key-v1:{secret_key}".encode()).digest()
+        return hmac.new(key, material.encode("utf-8"), hashlib.sha256).hexdigest()
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
@@ -229,18 +243,21 @@ def hash_recovery_code(code: str) -> str:
 
 
 def provider_readiness(config: Any) -> dict[str, Any]:
-    email_live = bool(
-        config.get("GMAIL_CREDENTIALS_FILE") and config.get("GMAIL_TOKEN_FILE")
-    )
+    from integrations.gmail_sender import gmail_sender_readiness
+
+    email_status = gmail_sender_readiness(config)
     whatsapp_live = bool(
         config.get("WHATSAPP_ACCESS_TOKEN") and config.get("WHATSAPP_PHONE_NUMBER_ID")
     )
     sms_live = bool(config.get("SMS_PROVIDER_API_KEY"))
     return {
         "email": {
-            "configured": email_live,
-            "mode": "LIVE" if email_live else "SANDBOX",
-            "status": "READY" if email_live else "NOT_CONFIGURED",
+            "configured": bool(email_status["configured"]),
+            "mode": email_status["mode"],
+            "status": email_status["status"],
+            "provider": email_status["provider"],
+            "sender_email": email_status.get("sender_email"),
+            "has_refresh_token": bool(email_status.get("has_refresh_token")),
         },
         "whatsapp": {
             "configured": whatsapp_live,
@@ -264,8 +281,14 @@ def dispatch_verification_message(
     body: str,
     idempotency_key: str,
     config: Any,
+    html_body: str | None = None,
+    company_code: str | None = None,
+    company_id: str | None = None,
 ) -> dict[str, Any]:
-    """Send verification through configured adapter without ever fabricating live delivery."""
+    """Send verification via live Gmail API (EMAIL) or honest sandbox adapter.
+
+    Never fabricates live delivery and never logs OTPs or OAuth credentials.
+    """
     mode_setting = str(config.get("AUTH_VERIFICATION_MODE", "sandbox")).lower()
     if mode_setting == "test":
         return {
@@ -277,6 +300,45 @@ def dispatch_verification_message(
         }
 
     if channel == "EMAIL":
+        from integrations.gmail_sender import (
+            GmailSenderError,
+            gmail_sender_readiness,
+            send_gmail_email,
+        )
+
+        readiness = gmail_sender_readiness(
+            config, company_code=company_code, company_id=company_id
+        )
+        if readiness["configured"]:
+            try:
+                sent = send_gmail_email(
+                    config=config,
+                    recipient_email=destination,
+                    subject=subject,
+                    text_body=body,
+                    html_body=html_body,
+                    idempotency_key=idempotency_key,
+                    company_code=company_code,
+                    company_id=company_id,
+                )
+                return {
+                    "provider": sent.provider,
+                    "mode": sent.mode,
+                    "status": sent.status,
+                    "external_reference": sent.message_id,
+                    "sender_email": sent.sender_email,
+                    "message": "Verification email sent successfully.",
+                }
+            except GmailSenderError as exc:
+                return {
+                    "provider": "gmail-api",
+                    "mode": "LIVE",
+                    "status": "FAILED",
+                    "external_reference": None,
+                    "error_code": exc.code,
+                    "message": exc.message,
+                }
+
         outcome = SandboxEmailAdapter().send(
             destination=destination,
             subject=subject,

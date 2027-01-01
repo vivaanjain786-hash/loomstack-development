@@ -112,6 +112,8 @@ def test_itc_reclassification_refund_liability_supplier_payment_and_cogs():
 def test_sandbox_adapters_never_claim_live_delivery(monkeypatch):
     monkeypatch.delenv("SMTP_HOST", raising=False)
     monkeypatch.delenv("GMAIL_OAUTH_CREDENTIALS", raising=False)
+    monkeypatch.delenv("GMAIL_SEND_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("GMAIL_SENDER_EMAIL", raising=False)
     monkeypatch.delenv("WHATSAPP_ACCESS_TOKEN", raising=False)
     monkeypatch.delenv("GST_PROVIDER_API_KEY", raising=False)
 

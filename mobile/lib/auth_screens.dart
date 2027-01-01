@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'api_client.dart';
 import 'main.dart';
@@ -800,20 +803,43 @@ class ForgotPasswordPage extends StatefulWidget {
 
 class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   final _email = TextEditingController();
+  final _otp = TextEditingController();
   final _token = TextEditingController();
   final _password = TextEditingController();
-  bool _hasToken = false;
+  bool _hasCode = false;
+  bool _useAdminToken = false;
   bool _busy = false;
   bool _obscure = true;
+  int _cooldownSec = 0;
+  Timer? _cooldownTimer;
   String? _error;
   String? _notice;
 
   @override
   void dispose() {
+    _cooldownTimer?.cancel();
     _email.dispose();
+    _otp.dispose();
     _token.dispose();
     _password.dispose();
     super.dispose();
+  }
+
+  void _startCooldown(int seconds) {
+    _cooldownTimer?.cancel();
+    setState(() => _cooldownSec = seconds);
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_cooldownSec <= 1) {
+        timer.cancel();
+        setState(() => _cooldownSec = 0);
+      } else {
+        setState(() => _cooldownSec -= 1);
+      }
+    });
   }
 
   Future<void> _requestReset() async {
@@ -831,11 +857,14 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
       final res = await widget.api.forgotPassword(email);
       if (!mounted) return;
       final emailConfigured = res['email_configured'] == true;
+      final cooldown = (res['resend_cooldown_seconds'] as num?)?.toInt() ?? 60;
+      if (emailConfigured) _startCooldown(cooldown);
       setState(() {
         _notice = emailConfigured
-            ? res['message']?.toString() ?? 'Reset instructions processed.'
-            : 'Email sending is not configured yet. Ask your business owner to issue a one-time reset code, then enter it below.';
-        _hasToken = true;
+            ? res['message']?.toString() ?? 'A 6-digit reset code has been sent.'
+            : 'Email sending is not configured yet. Ask your business owner for a one-time reset code.';
+        _hasCode = true;
+        _useAdminToken = !emailConfigured;
       });
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -845,12 +874,16 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   }
 
   Future<void> _completeReset() async {
-    if (_token.text.trim().length < 20) {
-      setState(() => _error = 'Enter the full reset code.');
-      return;
-    }
     if (_password.text.length < 10) {
       setState(() => _error = 'Use at least 10 characters with mixed types.');
+      return;
+    }
+    if (_useAdminToken && _token.text.trim().length < 20) {
+      setState(() => _error = 'Enter the full admin-issued reset code.');
+      return;
+    }
+    if (!_useAdminToken && _otp.text.trim().length != 6) {
+      setState(() => _error = 'Enter the 6-digit code sent to your email.');
       return;
     }
     setState(() {
@@ -859,7 +892,9 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
     });
     try {
       await widget.api.resetPassword(
-        token: _token.text.trim(),
+        token: _useAdminToken ? _token.text.trim() : null,
+        email: _useAdminToken ? null : _email.text.trim().toLowerCase(),
+        otp: _useAdminToken ? null : _otp.text.trim(),
         password: _password.text,
       );
       if (!mounted) return;
@@ -900,7 +935,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                     StatusBanner(message: _error!),
                     const SizedBox(height: 12),
                   ],
-                  if (!_hasToken) ...[
+                  if (!_hasCode) ...[
                     TextField(
                       controller: _email,
                       keyboardType: TextInputType.emailAddress,
@@ -912,21 +947,55 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                     const SizedBox(height: 14),
                     FilledButton(
                       onPressed: _busy ? null : _requestReset,
-                      child: Text(_busy ? 'Sending…' : 'Request reset'),
+                      child: Text(_busy ? 'Sending…' : 'Send 6-digit reset code'),
                     ),
                     TextButton(
-                      onPressed: () => setState(() => _hasToken = true),
-                      child: const Text('I already have a reset code'),
+                      onPressed: () => setState(() {
+                        _hasCode = true;
+                        _useAdminToken = true;
+                      }),
+                      child: const Text('I have an admin-issued reset code'),
                     ),
                   ] else ...[
-                    TextField(
-                      controller: _token,
-                      decoration: const InputDecoration(
-                        labelText: 'Reset code',
-                        prefixIcon: Icon(Icons.key_outlined),
+                    if (!_useAdminToken) ...[
+                      TextField(
+                        controller: _email,
+                        keyboardType: TextInputType.emailAddress,
+                        decoration: const InputDecoration(
+                          labelText: 'Account email',
+                          prefixIcon: Icon(Icons.email_outlined),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 12),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _otp,
+                        keyboardType: TextInputType.number,
+                        maxLength: 6,
+                        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                        decoration: const InputDecoration(
+                          labelText: '6-digit email reset code',
+                          prefixIcon: Icon(Icons.pin_outlined),
+                          counterText: '',
+                        ),
+                      ),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton(
+                          onPressed: (_busy || _cooldownSec > 0) ? null : _requestReset,
+                          child: Text(
+                            _cooldownSec > 0 ? 'Resend in ${_cooldownSec}s' : 'Resend code',
+                          ),
+                        ),
+                      ),
+                    ] else
+                      TextField(
+                        controller: _token,
+                        decoration: const InputDecoration(
+                          labelText: 'Admin reset code',
+                          prefixIcon: Icon(Icons.key_outlined),
+                        ),
+                      ),
+                    const SizedBox(height: 8),
                     TextField(
                       controller: _password,
                       obscureText: _obscure,
@@ -943,6 +1012,14 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                     FilledButton(
                       onPressed: _busy ? null : _completeReset,
                       child: Text(_busy ? 'Updating…' : 'Set new password'),
+                    ),
+                    TextButton(
+                      onPressed: () => setState(() => _useAdminToken = !_useAdminToken),
+                      child: Text(
+                        _useAdminToken
+                            ? 'Use 6-digit email code instead'
+                            : 'Use admin-issued reset code instead',
+                      ),
                     ),
                   ],
                 ],

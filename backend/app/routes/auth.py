@@ -46,6 +46,7 @@ from app.domain.customer_onboarding import (
     normalize_optional_phone,
     require_onboarding_contacts,
 )
+from app.domain.email_templates import render_email_template
 from app.extensions import get_engine
 from app.security.rate_limit import check_rate_limit
 from app.security.tenant_context import (
@@ -86,6 +87,95 @@ def _mfa_master_secret() -> str:
         or current_app.config.get("SECRET_KEY")
         or ""
     )
+
+
+def _otp_hmac_secret() -> str:
+    return str(
+        current_app.config.get("OTP_HMAC_KEY")
+        or current_app.config.get("SECRET_KEY")
+        or ""
+    )
+
+
+def _verification_provider_mode() -> str:
+    mode_cfg = str(current_app.config.get("AUTH_VERIFICATION_MODE", "sandbox")).upper()
+    if mode_cfg == "TEST":
+        return "TEST"
+    if mode_cfg == "LIVE":
+        return "LIVE"
+    return "LIVE" if provider_readiness(current_app.config)["email"]["configured"] else "SANDBOX"
+
+
+def _issue_email_otp(
+    connection,
+    *,
+    user_id,
+    email: str,
+    recipient_name: str,
+    purpose: str,
+) -> dict:
+    ttl = int(current_app.config.get("OTP_TTL_SECONDS", 300))
+    cooldown = int(current_app.config.get("OTP_RESEND_COOLDOWN_SECONDS", 60))
+    otp = generate_otp_code(6)
+    otp_hash = hash_otp_code(
+        str(user_id),
+        "EMAIL",
+        email,
+        otp,
+        purpose=purpose,
+        secret_key=_otp_hmac_secret(),
+    )
+    provider_mode = _verification_provider_mode()
+    row = (
+        connection.execute(
+            text(
+                """
+                SELECT challenge_id, expires_at, resend_after
+                FROM public.loomstack_auth_create_verification_challenge(
+                  :user_id, 'EMAIL', :destination, :code_hash,
+                  :ttl, :cooldown, 5, :provider_mode, :purpose
+                )
+                """
+            ),
+            {
+                "user_id": user_id,
+                "destination": email.strip().lower(),
+                "code_hash": otp_hash,
+                "ttl": ttl,
+                "cooldown": cooldown,
+                "provider_mode": provider_mode,
+                "purpose": purpose,
+            },
+        )
+        .mappings()
+        .one()
+    )
+    template_key = "password_reset" if purpose == "PASSWORD_RESET" else "email_verification_otp"
+    company_name = str(current_app.config.get("GMAIL_SENDER_NAME") or "Meghaji & Co.")
+    rendered = render_email_template(
+        template_key,
+        {
+            "recipient_name": recipient_name,
+            "otp_code": otp,
+            "expiry_minutes": max(1, ttl // 60),
+        },
+        company_name=company_name,
+    )
+    delivery = dispatch_verification_message(
+        channel="EMAIL",
+        destination=email,
+        subject=rendered.subject,
+        body=rendered.text_body,
+        html_body=rendered.html_body,
+        idempotency_key=str(row["challenge_id"]),
+        config=current_app.config,
+    )
+    return {
+        "challenge_id": str(row["challenge_id"]),
+        "expires_at": row["expires_at"].isoformat(),
+        "resend_after": row["resend_after"].isoformat(),
+        "delivery": delivery,
+    }
 
 
 def _client_ip() -> str:
@@ -553,12 +643,13 @@ def forgot_password():
     if not _rate_limit("forgot", f"{_client_ip()}:{email}", limit, window):
         return _error("RATE_LIMITED", "Too many requests. Try again later.", 429)
 
-    ttl = int(current_app.config.get("PASSWORD_RESET_TOKEN_TTL_SECONDS", 3600))
     delivery_note = (
-        "If an eligible account exists for this email, password reset instructions "
-        "will be processed."
+        "If an eligible account exists for this email, a 6-digit password reset code "
+        "has been sent."
     )
-    delivery_info = {"mode": "SANDBOX", "status": "NOT_CONFIGURED"}
+    readiness = provider_readiness(current_app.config)["email"]
+    delivery_mode = readiness["mode"]
+    email_configured = bool(readiness["configured"])
 
     engine = _get_engine(current_app)
     with engine.begin() as connection:
@@ -571,37 +662,28 @@ def forgot_password():
             .one_or_none()
         )
         if user is not None and str(user["status"]).upper() == "ACTIVE":
-            raw_token = generate_opaque_token(32)
-            connection.execute(
-                text(
-                    """
-                    SELECT * FROM public.loomstack_auth_issue_action_token(
-                      :user_id, 'PASSWORD_RESET', :token_hash, :ttl, NULL, false
-                    )
-                    """
-                ),
-                {
-                    "user_id": user["user_id"],
-                    "token_hash": hash_token(raw_token),
-                    "ttl": ttl,
-                },
-            )
-            delivery_info = dispatch_verification_message(
-                channel="EMAIL",
-                destination=email,
-                subject="LoomStack password reset",
-                body=f"Your LoomStack password reset code expires in {ttl // 60} minutes.",
-                idempotency_key=f"pwreset-{user['user_id']}-{uuid4()}",
-                config=current_app.config,
-            )
-            # Never expose raw reset token in HTTP responses or logs.
+            try:
+                _issue_email_otp(
+                    connection,
+                    user_id=user["user_id"],
+                    email=email,
+                    recipient_name=str(user["full_name"] or email),
+                    purpose="PASSWORD_RESET",
+                )
+            except DBAPIError:
+                # Preserve non-enumerating response on active resend cooldown.
+                pass
 
     return jsonify(
         {
             "accepted": True,
             "message": delivery_note,
-            "delivery_mode": delivery_info["mode"],
-            "email_configured": delivery_info["status"] not in {"NOT_CONFIGURED"},
+            "delivery_mode": delivery_mode,
+            "email_configured": email_configured,
+            "expires_in_seconds": int(current_app.config.get("OTP_TTL_SECONDS", 300)),
+            "resend_cooldown_seconds": int(
+                current_app.config.get("OTP_RESEND_COOLDOWN_SECONDS", 60)
+            ),
             "manual_admin_reset_available": True,
         }
     ), 200
@@ -611,6 +693,8 @@ def forgot_password():
 def reset_password():
     payload = request.get_json(silent=True) or {}
     raw_token = str(payload.get("token", "")).strip()
+    email = str(payload.get("email", "")).strip().lower()
+    otp = str(payload.get("otp", "")).strip()
     new_password = str(payload.get("password", ""))
 
     window = int(current_app.config.get("AUTH_RATE_LIMIT_WINDOW_SECONDS", 300))
@@ -619,13 +703,81 @@ def reset_password():
         return _error("RATE_LIMITED", "Too many reset attempts. Try again later.", 429)
 
     try:
-        token_hash = hash_token(raw_token)
         validate_password_strength(new_password)
     except ValueError as exc:
         return _error("VALIDATION_ERROR", str(exc), 400)
 
     pw_hash = hash_password(new_password)
     engine = _get_engine(current_app)
+
+    # Path A: Email + 6-digit OTP reset
+    if email and otp:
+        if not otp.isdigit() or len(otp) != 6:
+            return _error("VALIDATION_ERROR", "Enter a valid 6-digit verification code.", 400)
+        with engine.begin() as connection:
+            user = (
+                connection.execute(
+                    text(
+                        "SELECT user_id, status "
+                        "FROM public.loomstack_auth_lookup_identity(:email)"
+                    ),
+                    {"email": email},
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if user is None or str(user["status"]).upper() != "ACTIVE":
+                return _error(
+                    "OTP_INVALID",
+                    "Verification code is invalid, expired, or has already been used.",
+                    400,
+                )
+            code_hash = hash_otp_code(
+                str(user["user_id"]),
+                "EMAIL",
+                email,
+                otp,
+                purpose="PASSWORD_RESET",
+                secret_key=_otp_hmac_secret(),
+            )
+            row = (
+                connection.execute(
+                    text(
+                        """
+                        SELECT succeeded, user_id, attempts_remaining, reason
+                        FROM public.loomstack_auth_reset_password_with_otp(
+                          :email, :code_hash, :pw_hash
+                        )
+                        """
+                    ),
+                    {"email": email, "code_hash": code_hash, "pw_hash": pw_hash},
+                )
+                .mappings()
+                .one()
+            )
+            if not row["succeeded"]:
+                status = 429 if row["reason"] == "TOO_MANY_ATTEMPTS" else 400
+                return jsonify(
+                    error={
+                        "code": f"OTP_{row['reason']}",
+                        "message": "Verification code is invalid, expired, or exceeded attempts.",
+                    },
+                    attempts_remaining=int(row["attempts_remaining"]),
+                ), status
+        return jsonify(
+            {
+                "reset": True,
+                "user_id": str(row["user_id"]),
+                "message": "Password updated and all previous sessions have been revoked.",
+            }
+        ), 200
+
+    # Path B: Single-use owner-issued reset token
+    try:
+        token_hash = hash_token(raw_token)
+    except ValueError as exc:
+        return _error("VALIDATION_ERROR", str(exc), 400)
+
     try:
         with engine.begin() as connection:
             row = (
@@ -860,11 +1012,23 @@ def register_customer():
                 .mappings()
                 .one()
             )
+            email_otp_info = None
+            try:
+                email_otp_info = _issue_email_otp(
+                    connection,
+                    user_id=user["user_id"],
+                    email=email,
+                    recipient_name=full_name,
+                    purpose="EMAIL_VERIFY",
+                )
+            except DBAPIError:
+                email_otp_info = None
     except DBAPIError as exc:
         if "23505" in str(exc) or "already exists" in str(exc).lower():
             return _error("EMAIL_EXISTS", "An account with this email already exists.", 409)
         return _error("REGISTRATION_FAILED", "Could not register account.", 400)
 
+    otp_delivery = email_otp_info["delivery"] if email_otp_info else {}
     return jsonify(
         {
             "session": raw_session,
@@ -872,6 +1036,13 @@ def register_customer():
             "expires_at": sess["expires_at"].isoformat(),
             "principal_type": "customer",
             "onboarding_required": True,
+            "verification_challenge_id": (
+                email_otp_info["challenge_id"] if email_otp_info else None
+            ),
+            "verification_expires_at": email_otp_info["expires_at"] if email_otp_info else None,
+            "resend_after": email_otp_info["resend_after"] if email_otp_info else None,
+            "email_provider_mode": otp_delivery.get("mode", "SANDBOX"),
+            "email_delivery_status": otp_delivery.get("status", "NOT_CONFIGURED"),
             "user": {
                 "user_id": str(user["user_id"]),
                 "email": user["email"],
@@ -883,8 +1054,12 @@ def register_customer():
             },
             "companies": [],
             "message": (
-                "Account created. Verify your email and mobile number, then claim your "
-                "staff-issued invitation code."
+                "Account created. Enter the 6-digit verification code sent to your email."
+                if otp_delivery.get("status") == "SENT"
+                else (
+                    "Account created. Verify your email and mobile number, then claim your "
+                    "staff-issued invitation code."
+                )
             ),
         }
     ), 201
@@ -930,12 +1105,16 @@ def request_verification_code():
     channel = str(payload.get("channel", "")).upper()
     if channel not in {"EMAIL", "PHONE"}:
         return _error("VALIDATION_ERROR", "Channel must be EMAIL or PHONE.", 400)
+    default_purpose = "EMAIL_VERIFY" if channel == "EMAIL" else "PHONE_VERIFY"
+    purpose = str(payload.get("purpose", default_purpose)).upper()
+    if purpose not in {"EMAIL_VERIFY", "PHONE_VERIFY", "PASSWORD_RESET"}:
+        return _error("VALIDATION_ERROR", "Invalid verification purpose.", 400)
 
     context = get_security_context()
     connection = get_db_connection()
     window = int(current_app.config.get("AUTH_RATE_LIMIT_WINDOW_SECONDS", 300))
     limit = int(current_app.config.get("AUTH_RATE_LIMIT_SENSITIVE", 10))
-    if not _rate_limit("otp-req", f"{context.user_id}:{channel}", limit, window):
+    if not _rate_limit("otp-req", f"{context.user_id}:{channel}:{purpose}", limit, window):
         return _error("RATE_LIMITED", "Too many verification requests. Try again later.", 429)
 
     state = (
@@ -951,26 +1130,64 @@ def request_verification_code():
 
     if channel == "EMAIL":
         destination = str(state["email"]).strip().lower()
-    else:
-        raw_phone = payload.get("phone") or state["phone_e164"]
         try:
-            normalized = normalize_optional_phone(raw_phone)
-        except ValueError as exc:
-            return _error("VALIDATION_ERROR", str(exc), 400)
-        if not normalized:
-            return _error("VALIDATION_ERROR", "A valid mobile number is required.", 400)
-        destination = normalized
-        connection.execute(
-            text("SELECT public.loomstack_auth_update_own_phone(:user_id, :phone)"),
-            {"user_id": context.user_id, "phone": destination},
-        )
+            issued = _issue_email_otp(
+                connection,
+                user_id=context.user_id,
+                email=destination,
+                recipient_name=str(state["full_name"] or destination),
+                purpose=purpose,
+            )
+        except DBAPIError as exc:
+            if "cooldown" in str(exc).lower():
+                return _error(
+                    "COOLDOWN_ACTIVE",
+                    "Please wait before requesting another verification code.",
+                    429,
+                )
+            return _error("CHALLENGE_FAILED", "Unable to create verification challenge.", 400)
+
+        delivery = issued["delivery"]
+        return jsonify(
+            {
+                "challenge_id": issued["challenge_id"],
+                "channel": channel,
+                "purpose": purpose,
+                "destination": destination,
+                "expires_at": issued["expires_at"],
+                "resend_after": issued["resend_after"],
+                "provider_mode": delivery["mode"],
+                "delivery_status": delivery["status"],
+                "message": delivery["message"],
+            }
+        ), 201
+
+    raw_phone = payload.get("phone") or state["phone_e164"]
+    try:
+        normalized = normalize_optional_phone(raw_phone)
+    except ValueError as exc:
+        return _error("VALIDATION_ERROR", str(exc), 400)
+    if not normalized:
+        return _error("VALIDATION_ERROR", "A valid mobile number is required.", 400)
+    destination = normalized
+    connection.execute(
+        text("SELECT public.loomstack_auth_update_own_phone(:user_id, :phone)"),
+        {"user_id": context.user_id, "phone": destination},
+    )
 
     otp = generate_otp_code(6)
-    otp_hash = hash_otp_code(str(context.user_id), channel, destination, otp)
-    ttl = int(current_app.config.get("OTP_TTL_SECONDS", 600))
+    otp_hash = hash_otp_code(
+        str(context.user_id),
+        channel,
+        destination,
+        otp,
+        purpose=purpose,
+        secret_key=_otp_hmac_secret(),
+    )
+    ttl = int(current_app.config.get("OTP_TTL_SECONDS", 300))
     cooldown = int(current_app.config.get("OTP_RESEND_COOLDOWN_SECONDS", 60))
     mode_cfg = str(current_app.config.get("AUTH_VERIFICATION_MODE", "sandbox")).upper()
-    provider_mode = mode_cfg if mode_cfg in {"LIVE", "SANDBOX", "TEST"} else "SANDBOX"
+    provider_mode = "TEST" if mode_cfg == "TEST" else "SANDBOX"
 
     try:
         row = (
@@ -980,7 +1197,7 @@ def request_verification_code():
                     SELECT challenge_id, expires_at, resend_after
                     FROM public.loomstack_auth_create_verification_challenge(
                       :user_id, :channel, :destination, :code_hash,
-                      :ttl, :cooldown, 5, :provider_mode
+                      :ttl, :cooldown, 5, :provider_mode, :purpose
                     )
                     """
                 ),
@@ -992,6 +1209,7 @@ def request_verification_code():
                     "ttl": ttl,
                     "cooldown": cooldown,
                     "provider_mode": provider_mode,
+                    "purpose": purpose,
                 },
             )
             .mappings()
@@ -1010,22 +1228,24 @@ def request_verification_code():
         channel=channel,
         destination=destination,
         subject="LoomStack verification code",
-        body=f"Your verification code expires in {ttl // 60} minutes.",
+        body=f"Your verification code expires in {max(1, ttl // 60)} minutes.",
         idempotency_key=str(row["challenge_id"]),
         config=current_app.config,
     )
 
-    body = {
-        "challenge_id": str(row["challenge_id"]),
-        "channel": channel,
-        "destination": destination,
-        "expires_at": row["expires_at"].isoformat(),
-        "resend_after": row["resend_after"].isoformat(),
-        "provider_mode": delivery["mode"],
-        "delivery_status": delivery["status"],
-        "message": delivery["message"],
-    }
-    return jsonify(body), 201
+    return jsonify(
+        {
+            "challenge_id": str(row["challenge_id"]),
+            "channel": channel,
+            "purpose": purpose,
+            "destination": destination,
+            "expires_at": row["expires_at"].isoformat(),
+            "resend_after": row["resend_after"].isoformat(),
+            "provider_mode": delivery["mode"],
+            "delivery_status": delivery["status"],
+            "message": delivery["message"],
+        }
+    ), 201
 
 
 @auth_bp.post("/verification/confirm")
@@ -1036,6 +1256,8 @@ def confirm_verification_code():
     channel = str(payload.get("channel", "")).upper()
     destination = str(payload.get("destination", "")).strip()
     code = str(payload.get("code", "")).strip()
+    default_purpose = "EMAIL_VERIFY" if channel == "EMAIL" else "PHONE_VERIFY"
+    purpose = str(payload.get("purpose", default_purpose)).upper()
 
     try:
         challenge_id = UUID(challenge_id_raw)
@@ -1043,6 +1265,8 @@ def confirm_verification_code():
         return _error("VALIDATION_ERROR", "Valid challenge_id is required.", 400)
     if channel not in {"EMAIL", "PHONE"} or not code:
         return _error("VALIDATION_ERROR", "channel and verification code are required.", 400)
+    if purpose not in {"EMAIL_VERIFY", "PHONE_VERIFY", "PASSWORD_RESET"}:
+        return _error("VALIDATION_ERROR", "Invalid verification purpose.", 400)
 
     context = get_security_context()
     connection = get_db_connection()
@@ -1063,14 +1287,21 @@ def confirm_verification_code():
                 str(state["email"]) if channel == "EMAIL" else str(state["phone_e164"] or "")
             )
 
-    code_hash = hash_otp_code(str(context.user_id), channel, destination, code)
+    code_hash = hash_otp_code(
+        str(context.user_id),
+        channel,
+        destination,
+        code,
+        purpose=purpose,
+        secret_key=_otp_hmac_secret(),
+    )
     row = (
         connection.execute(
             text(
                 """
                 SELECT verified, channel, destination, attempts_remaining, reason
                 FROM public.loomstack_auth_verify_challenge(
-                  :challenge_id, :user_id, :code_hash
+                  :challenge_id, :user_id, :code_hash, :purpose
                 )
                 """
             ),
@@ -1078,6 +1309,7 @@ def confirm_verification_code():
                 "challenge_id": challenge_id,
                 "user_id": context.user_id,
                 "code_hash": code_hash,
+                "purpose": purpose,
             },
         )
         .mappings()
@@ -1097,6 +1329,7 @@ def confirm_verification_code():
         {
             "verified": True,
             "channel": row["channel"],
+            "purpose": purpose,
             "destination": row["destination"],
         }
     ), 200

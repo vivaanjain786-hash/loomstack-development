@@ -3,7 +3,9 @@
 ## Database & Migration Authority
 - [x] Dedicated non-owner, non-runtime migration role (`loomstack_migrator`) provisioned and verified on Neon validation (`NOSUPERUSER`, `NOBYPASSRLS`, zero privileged memberships, append-only `schema_migrations`). Production role provisioning remains pending authorization.
 - [ ] `migration_runner.py replay` verified on an empty isolated validation database (pending external Postgres / disposable Neon branch).
-- [x] Pending migrations (`operational_security_hardening`, `customer_portal_onboarding`, `provisional_policies_and_audit`, `auth_hardening_and_sessions`) applied and verified idempotent on Neon validation branch (`47/47 applied-verified`, `4/4 legacy-preserved`).
+- [x] Pending migrations (`operational_security_hardening`, `customer_portal_onboarding`, `provisional_policies_and_audit`, `auth_hardening_and_sessions`, `gmail_email_verification_and_dispatch`, `fix_auth_conflict_target`) applied and verified idempotent on Neon validation branch (`49/49 applied-verified`, `4/4 legacy-preserved`).
+- [x] Live Gmail API sending provider (`gmail.send`, sender `meghajico@gmail.com`) wired separately from `gmail.readonly`, with 11 responsive HTML/text templates, auto token refresh, bounded retries, timeouts, keyed HMAC-SHA256 5-minute OTP verification, and atomic password-reset OTP verified live.
+- [ ] Remaining external providers (WhatsApp Cloud API / SMS, GST verification, S3/R2 object storage) provisioned and tested end-to-end.
 - [x] Pre-authentication hardened on Neon validation: `loomstack_app` denied direct access to `app_user` (including `password_hash`) and all `auth_*` tables; single-identity lookup via `SECURITY DEFINER`, server-side revocable sessions, expiring single-use activation/reset tokens, OTP challenges, TOTP MFA, recovery codes, rate limiting, and signed `customer_onboarding` pre-membership claim context verified live.
 - [ ] Activate chosen staff/owner accounts via `backend/scripts/activate_staff_user.py` (hidden password prompt; never default passwords).
 - [ ] Automated Neon point-in-time recovery / backup schedule and restore drill completed.

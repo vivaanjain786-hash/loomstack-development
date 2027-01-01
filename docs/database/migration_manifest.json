@@ -724,6 +724,39 @@
         "claim_customer_portal_invitation"
       ],
       "creates_triggers": []
+    },
+    {
+      "migration_id": "20270102_gmail_email_verification_and_dispatch",
+      "path": "docs/database/20270102_gmail_email_verification_and_dispatch.sql",
+      "sha256": "d64fb9b776887efb19158302c47dc4a978790f6237e34c7cae8baefaff076e15",
+      "depends_on": [
+        "20270102_auth_hardening_and_sessions"
+      ],
+      "category": "security-auth-gmail",
+      "mode": "apply",
+      "description": "Purpose-bound 5-minute OTP verification, atomic email OTP password reset, company sender registry, and idempotent company-scoped email dispatch log",
+      "replaces_functions": [
+        "loomstack_auth_create_verification_challenge",
+        "loomstack_auth_verify_challenge"
+      ],
+      "creates_triggers": []
+    },
+    {
+      "migration_id": "20270102_fix_auth_conflict_target",
+      "path": "docs/database/20270102_fix_auth_conflict_target.sql",
+      "sha256": "f0f943d6744b13318a5f1b4118be712339fea15f4b584f4a50033b04f807c52d",
+      "depends_on": [
+        "20270102_auth_hardening_and_sessions",
+        "20270102_gmail_email_verification_and_dispatch"
+      ],
+      "category": "security-auth-gmail",
+      "mode": "apply",
+      "description": "Use explicit auth_user_security_pkey conflict target in RETURNS TABLE PL/pgSQL functions",
+      "replaces_functions": [
+        "loomstack_auth_consume_action_token",
+        "loomstack_auth_reset_password_with_otp"
+      ],
+      "creates_triggers": []
     }
   ]
 }

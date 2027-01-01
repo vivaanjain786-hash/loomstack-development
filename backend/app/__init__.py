@@ -12,6 +12,7 @@ from app.routes.core_workflows import core_bp
 from app.routes.health import health_bp
 from app.routes.integrations import integrations_bp
 from app.routes.master import master_bp
+from app.routes.notifications import notifications_bp
 from app.routes.operations import operations_bp
 from app.routes.procurement import procurement_bp
 from app.security.tenant_context import register_security
@@ -39,6 +40,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     app.register_blueprint(procurement_bp, url_prefix="/api/v1")
     app.register_blueprint(catalogue_bp, url_prefix="/api/v1")
     app.register_blueprint(public_catalogue_bp, url_prefix="/api/v1")
+    app.register_blueprint(notifications_bp, url_prefix="/api/v1")
     app.register_blueprint(auth_bp, url_prefix="/api/v1/auth")
 
     @app.get("/")

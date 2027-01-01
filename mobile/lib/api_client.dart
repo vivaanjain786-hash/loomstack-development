@@ -422,15 +422,24 @@ class LoomStackApi {
   }
 
   Future<Map<String, dynamic>> resetPassword({
-    required String token,
+    String? token,
+    String? email,
+    String? otp,
     required String password,
   }) async {
+    final payload = <String, dynamic>{'password': password};
+    if (email != null && otp != null && email.isNotEmpty && otp.isNotEmpty) {
+      payload['email'] = email.trim().toLowerCase();
+      payload['otp'] = otp.trim();
+    } else if (token != null) {
+      payload['token'] = token.trim();
+    }
     final response = await _send(
       'auth/reset-password',
       () => _client.post(
         _uri('auth/reset-password'),
         headers: const {'Content-Type': 'application/json', 'Accept': 'application/json'},
-        body: jsonEncode({'token': token, 'password': password}),
+        body: jsonEncode(payload),
       ),
       timeout: ApiConfig.loginTimeout,
       handleAuthExpiry: false,
@@ -480,6 +489,7 @@ class LoomStackApi {
   Future<Map<String, dynamic>> requestVerificationCode({
     required String channel,
     String? phone,
+    String? purpose,
   }) async {
     final response = await _send(
       'auth/verification/request',
@@ -489,6 +499,7 @@ class LoomStackApi {
         body: jsonEncode({
           'channel': channel,
           if (phone != null && phone.trim().isNotEmpty) 'phone': phone.trim(),
+          if (purpose != null && purpose.isNotEmpty) 'purpose': purpose,
         }),
       ),
       timeout: ApiConfig.standardTimeout,
@@ -503,6 +514,7 @@ class LoomStackApi {
     required String channel,
     required String destination,
     required String code,
+    String? purpose,
   }) async {
     final response = await _send(
       'auth/verification/confirm',
@@ -514,6 +526,7 @@ class LoomStackApi {
           'channel': channel,
           'destination': destination,
           'code': code,
+          if (purpose != null && purpose.isNotEmpty) 'purpose': purpose,
         }),
       ),
       timeout: ApiConfig.standardTimeout,
@@ -522,6 +535,9 @@ class LoomStackApi {
     if (response.statusCode >= 400) throw _buildError(data, response.statusCode);
     return data;
   }
+
+  Future<Map<String, dynamic>> getEmailProviderStatus() =>
+      getMap('notifications/email/status');
 
   Future<Map<String, dynamic>> enrollMfa() async {
     final response = await _send(
