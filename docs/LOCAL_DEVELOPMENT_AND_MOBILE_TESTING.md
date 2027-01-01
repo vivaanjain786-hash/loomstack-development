@@ -1,5 +1,13 @@
 # Local Development & Physical Android Device Testing (Windows)
 
+## Verified Local Toolchain (`D:\DevTools\`)
+- **JDK:** Microsoft OpenJDK `17.0.21.1+2-LTS` (`D:\DevTools\jdk\jdk-17.0.21.1+2`)
+- **Flutter:** `3.50.4` stable (`D:\DevTools\flutter`)
+- **Dart:** `3.14.4` (bundled with Flutter)
+- **Android SDK:** `D:\DevTools\android-sdk` (`android-35`, `android-36`, build-tools `35.0.0` & `36.0.0`)
+- **ADB:** `1.0.41` (`37.0.3-16887417`)
+- **Environment helper:** dot-source `. .\scripts\use-dev-env.ps1` (keeps Gradle, pub, temp, and Android prefs on `D:\DevTools\`, protecting low-space `C:`).
+
 ## Architecture Rules
 - Mobile and Web NEVER connect directly to PostgreSQL.
 - All database access goes through the Flask API (`/api/v1/*`) using signed transaction context as `loomstack_app`.
