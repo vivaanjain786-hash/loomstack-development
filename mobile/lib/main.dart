@@ -24,6 +24,8 @@ class LoomStackApp extends StatelessWidget {
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF243B53)),
         useMaterial3: true,
+        scaffoldBackgroundColor: const Color(0xFFF5F7FA),
+        inputDecorationTheme: const InputDecorationTheme(filled: true, border: OutlineInputBorder()),
       ),
       home: const LoginPage(),
     );
@@ -213,6 +215,8 @@ class _DashboardPageState extends State<DashboardPage> {
   @override
   Widget build(BuildContext context) {
     final modules = <Map<String, dynamic>>[
+      {'label': 'Chart of accounts', 'endpoint': 'accounting/accounts', 'title': 'Chart of accounts'},
+      {'label': 'Accounting journals', 'endpoint': 'accounting/journals', 'title': 'Accounting journals'},
       {'label': 'Customers', 'endpoint': 'customers', 'title': 'Customers'},
       {'label': 'Suppliers', 'endpoint': 'suppliers', 'title': 'Suppliers'},
       {'label': 'Mills', 'endpoint': 'mills', 'title': 'Mills'},
@@ -291,6 +295,12 @@ class _DashboardPageState extends State<DashboardPage> {
                   ),
                 ),
               ),
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(gradient: const LinearGradient(colors: [Color(0xFF243B53), Color(0xFF147D92)]), borderRadius: BorderRadius.circular(24)),
+              child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Icon(Icons.dashboard_outlined, color: Colors.white, size: 32), SizedBox(height: 12), Text('Your textile workspace', style: TextStyle(color: Colors.white, fontSize: 25, fontWeight: FontWeight.bold)), SizedBox(height: 8), Text('Manage operations, inventory and accounts', style: TextStyle(color: Colors.white70))]),
+            ),
+            const SizedBox(height: 16),
             Wrap(
               spacing: 12,
               runSpacing: 12,
@@ -1323,9 +1333,9 @@ class _ApiListPageState extends State<ApiListPage> {
                   decoration: const InputDecoration(labelText: 'Unit type'),
                   items: const [
                     DropdownMenuItem(
-                        value: 'TAKA', child: Text('Taka (1.6 metres)')),
+                        value: 'TAKA', child: Text('Taka')),
                     DropdownMenuItem(
-                        value: 'ROLL', child: Text('Roll (2.5 metres)'))
+                        value: 'ROLL', child: Text('Roll'))
                   ],
                   onChanged: (value) => unitType = value ?? 'TAKA',
                 ),
