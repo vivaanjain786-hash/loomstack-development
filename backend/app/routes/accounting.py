@@ -967,3 +967,103 @@ def export_accounting():
         mimetype="text/csv",
         headers={"Content-Disposition": "attachment; filename=loomstack-accounting.csv"},
     )
+
+@accounting_bp.get("/accounting/v2/accounts")
+@require_internal_company
+def canonical_accounts():
+    context, connection, allowed = _canonical_context("READ")
+    if not allowed:
+        return _denied()
+    rows = connection.execute(text("""
+        SELECT a.account_id,a.code AS account_code,a.name AS account_name,
+               g.classification AS account_type,a.normal_side AS balance_nature,a.active
+        FROM public.ledger_account a JOIN public.account_group g USING(company_id,group_id)
+        WHERE a.company_id=:company ORDER BY a.code
+    """), {"company": context.company_id}).mappings()
+    return jsonify([dict(row) for row in rows])
+
+
+@accounting_bp.get("/accounting/v2/periods")
+@require_internal_company
+def canonical_periods():
+    context, connection, allowed = _canonical_context("READ")
+    if not allowed:
+        return _denied()
+    rows = connection.execute(text("""
+        SELECT period_id,year_id,starts_on,ends_on,status
+        FROM public.accounting_period WHERE company_id=:company ORDER BY starts_on DESC
+    """), {"company": context.company_id}).mappings()
+    return jsonify([dict(row) for row in rows])
+
+
+@accounting_bp.get("/accounting/v2/trial-balance")
+@require_internal_company
+def canonical_trial_balance():
+    context, connection, allowed = _canonical_context("READ")
+    if not allowed:
+        return _denied()
+    rows = connection.execute(text("""
+        SELECT a.code AS account_code,a.name AS account_name,
+               sum(l.debit) AS debit,sum(l.credit) AS credit
+        FROM public.journal_entry_line l
+        JOIN public.journal_entry j USING(company_id,journal_id)
+        JOIN public.ledger_account a USING(company_id,account_id)
+        WHERE l.company_id=:company AND j.status='POSTED'
+        GROUP BY a.code,a.name ORDER BY a.code
+    """), {"company": context.company_id}).mappings()
+    accounts = [dict(row) for row in rows]
+    debit = sum((row["debit"] for row in accounts), Decimal("0"))
+    credit = sum((row["credit"] for row in accounts), Decimal("0"))
+    return jsonify(accounts=accounts,debit_total=str(debit),credit_total=str(credit),
+                   balanced=debit == credit)
+
+
+@accounting_bp.post("/accounting/v2/journals")
+@require_internal_company
+def canonical_create_draft():
+    from uuid import UUID
+
+    context, connection, allowed = _canonical_context("DRAFT")
+    if not allowed:
+        return _denied()
+    payload = request.get_json(silent=True) or {}
+    try:
+        period = UUID(str(payload["period_id"]))
+        day = date.fromisoformat(str(payload["accounting_date"]))
+        key = str(payload["idempotency_key"]).strip()
+        if not key or len(key) > 128:
+            raise ValueError("Invalid key")
+        lines = []
+        for item in payload["lines"]:
+            account = UUID(str(item["account_id"]))
+            debit = Decimal(str(item.get("debit", 0)))
+            credit = Decimal(str(item.get("credit", 0)))
+            if not debit.is_finite() or not credit.is_finite():
+                raise ValueError("Invalid amount")
+            if debit < 0 or credit < 0 or (debit > 0) == (credit > 0):
+                raise ValueError("Invalid line")
+            if debit != debit.quantize(Decimal(".01")) or credit != credit.quantize(Decimal(".01")):
+                raise ValueError("Invalid precision")
+            lines.append((account, debit, credit))
+        if len(lines) < 2 or len(lines) > 500:
+            raise ValueError("Invalid line count")
+        if sum(x[1] for x in lines) != sum(x[2] for x in lines):
+            raise ValueError("Unbalanced")
+    except (KeyError, ValueError, TypeError, AttributeError, InvalidOperation):
+        return jsonify(error={"code": "VALIDATION_ERROR", "message": "Valid period, date, key and balanced lines required"}), 400
+    journal = connection.execute(text("""
+        INSERT INTO public.journal_entry(company_id,period_id,accounting_date,voucher_type,source_key,origin,narration)
+        VALUES (:company,:period,:day,'MANUAL',:key,'NATIVE',:narration)
+        ON CONFLICT(company_id,source_key) DO NOTHING RETURNING journal_id
+    """), {"company": context.company_id,"period":period,"day":day,
+           "key":"manual:"+key,"narration":str(payload.get("narration") or "")}).scalar_one_or_none()
+    if journal is None:
+        return jsonify(error={"code":"DUPLICATE_KEY","message":"Journal key already exists"}),409
+    for number, (account,debit,credit) in enumerate(lines,1):
+        connection.execute(text("""
+            INSERT INTO public.journal_entry_line(company_id,journal_id,line_no,account_id,debit,credit)
+            VALUES (:company,:journal,:number,:account,:debit,:credit)
+        """), {"company":context.company_id,"journal":journal,"number":number,
+               "account":account,"debit":debit,"credit":credit})
+    return jsonify(journal_id=str(journal),status="DRAFT"),201
+
