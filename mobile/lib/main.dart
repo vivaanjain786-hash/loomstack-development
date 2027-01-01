@@ -72,13 +72,15 @@ class _LoginPageState extends State<LoginPage> {
         email: _email.text.trim(),
         password: _password.text,
       );
+      if (!mounted) return;
+      _password.clear();
       setState(() {
         _companies = data['companies'] is List
             ? List<dynamic>.from(data['companies'] as List)
             : <dynamic>[];
       });
     } catch (error) {
-      setState(() => _error = error.toString());
+      if (mounted) setState(() => _error = error.toString());
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -86,12 +88,12 @@ class _LoginPageState extends State<LoginPage> {
 
   void _selectCompany(Map<String, dynamic> company) {
     _api.companyId = company['company_id']?.toString();
-    _api.tenantId = const String.fromEnvironment(
+    _api.tenantId = company['tenant_id']?.toString() ?? const String.fromEnvironment(
       'LOOMSTACK_TENANT_ID',
       defaultValue: '',
     );
     if (_api.tenantId?.isEmpty ?? true) {
-      _api.tenantId = _api.companyId;
+      _api.tenantId = null;
     }
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(builder: (_) => DashboardPage(api: _api)),
@@ -193,6 +195,7 @@ class _DashboardPageState extends State<DashboardPage> {
       final customers = await widget.api.getList('customers');
       final orders = await widget.api.getList('procurement/orders');
       final inventory = await widget.api.getList('inventory/availability');
+      if (!mounted) return;
       setState(() {
         _counts = {
           'Mills': mills.length,
@@ -259,6 +262,10 @@ class _DashboardPageState extends State<DashboardPage> {
         title: const Text('LoomStack dashboard'),
         actions: [
           IconButton(onPressed: _load, icon: const Icon(Icons.refresh)),
+          IconButton(tooltip: 'Sign out', icon: const Icon(Icons.logout), onPressed: () {
+            widget.api.clearSession();
+            Navigator.of(context).pushAndRemoveUntil(MaterialPageRoute(builder: (_) => const LoginPage()), (_) => false);
+          }),
           IconButton(
             onPressed: () => Navigator.of(context).push(
               MaterialPageRoute(
@@ -1188,6 +1195,7 @@ class _ApiListPageState extends State<ApiListPage> {
     });
     try {
       final rows = await widget.api.getList(widget.endpoint);
+      if (!mounted) return;
       setState(() {
         _rows = rows;
         _filtered = rows;
