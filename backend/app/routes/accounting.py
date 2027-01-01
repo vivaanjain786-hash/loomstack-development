@@ -36,8 +36,7 @@ POLICY_ROLES = {
 }
 
 
-# Canonical ledger endpoints. Legacy posting routes remain disabled until
-# source-document posting is migrated to the same ledger.
+# Canonical ledger endpoints; legacy routes still require migration.
 def _canonical_context(capability):
     context = get_security_context()
     connection = get_db_connection()
@@ -1105,3 +1104,40 @@ def canonical_receivables():
 @require_internal_company
 def canonical_payables():
     return _canonical_outstanding("payable")
+
+
+@accounting_bp.get("/accounting/v2/sources")
+@require_internal_company
+def canonical_sources():
+    context, connection, allowed = _canonical_context("READ")
+    if not allowed:
+        return _denied()
+    rows = connection.execute(text("""
+        SELECT q.source_type,q.source_id,q.queued_at,q.journal_id,j.status
+        FROM public.accounting_source_queue q
+        LEFT JOIN public.journal_entry j USING(company_id,journal_id)
+        WHERE q.company_id=:company ORDER BY q.queued_at,q.source_id LIMIT 200
+    """), {"company": context.company_id}).mappings()
+    return jsonify([dict(row) for row in rows])
+
+
+@accounting_bp.post("/accounting/v2/sources/<kind>/<uuid:source_id>/generate")
+@require_internal_company
+def canonical_generate_source(kind, source_id):
+    context, connection, allowed = _canonical_context("DRAFT")
+    if not allowed:
+        return _denied()
+    if kind not in {"SALES_INVOICE", "SUPPLIER_INVOICE"}:
+        return jsonify(error={"code": "INVALID_SOURCE_TYPE"}), 400
+    from sqlalchemy.exc import DBAPIError
+
+    try:
+        with connection.begin_nested():
+            journal = connection.execute(text("""
+                SELECT public.generate_invoice_journal(:company,:kind,:source)
+            """), {"company": context.company_id, "kind": kind,
+                   "source": source_id}).scalar_one()
+    except DBAPIError:
+        return jsonify(error={"code": "GENERATION_BLOCKED",
+                              "message": "Check source, period and account mappings"}), 409
+    return jsonify(journal_id=str(journal)), 200
