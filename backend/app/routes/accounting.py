@@ -1141,16 +1141,19 @@ def canonical_generate_source(kind, source_id):
     context, connection, allowed = _canonical_context("DRAFT")
     if not allowed:
         return _denied()
-    if kind not in {"SALES_INVOICE", "SUPPLIER_INVOICE"}:
+    if kind not in {"SALES_INVOICE", "SUPPLIER_INVOICE", "PAYMENT_RECEIPT"}:
         return jsonify(error={"code": "INVALID_SOURCE_TYPE"}), 400
     from sqlalchemy.exc import DBAPIError
 
     try:
         with connection.begin_nested():
-            journal = connection.execute(text("""
-                SELECT public.generate_invoice_journal(:company,:kind,:source)
-            """), {"company": context.company_id, "kind": kind,
-                   "source": source_id}).scalar_one()
+            if kind == "PAYMENT_RECEIPT":
+                statement = text("SELECT public.generate_payment_journal(:company,:source)")
+            else:
+                statement = text("SELECT public.generate_invoice_journal(:company,:kind,:source)")
+            journal = connection.execute(
+                statement, {"company": context.company_id, "kind": kind, "source": source_id}
+            ).scalar_one()
     except DBAPIError:
         return jsonify(error={"code": "GENERATION_BLOCKED",
                               "message": "Check source, period and account mappings"}), 409
