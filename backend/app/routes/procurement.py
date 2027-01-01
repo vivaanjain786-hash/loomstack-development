@@ -6,6 +6,7 @@ from uuid import uuid4
 from flask import Blueprint, jsonify, request
 from sqlalchemy import text
 
+from app.domain.accounting_repository import generate_queued_invoice
 from app.domain.business_rules import round_up
 from app.security.tenant_context import (
     get_db_connection,
@@ -477,7 +478,12 @@ def review_supplier_invoice(invoice_id):
         ),
         {"status": status, "invoice_id": invoice_id, "company_id": context.company_id},
     )
-    return jsonify({"supplier_invoice_id": str(invoice_id), "review_status": status})
+    result = {"supplier_invoice_id": str(invoice_id), "review_status": status}
+    if status == "APPROVED":
+        result["accounting_status"] = generate_queued_invoice(
+            connection, context.company_id, "SUPPLIER_INVOICE", invoice_id
+        )
+    return jsonify(result)
 
 
 @procurement_bp.post("/receipts/<uuid:receipt_id>/challans")
