@@ -244,8 +244,15 @@ BEGIN
   IF clean_phone = '' OR length(phone_digits) NOT BETWEEN 10 AND 15 THEN
     RAISE EXCEPTION 'Valid primary mobile number is required for portal onboarding';
   END IF;
+  IF public.loomstack_context_is_valid() IS DISTINCT FROM true
+     OR current_setting('loomstack.principal_type', true) IS DISTINCT FROM 'customer' THEN
+    RAISE EXCEPTION 'Valid signed customer context required to claim invitation';
+  END IF;
   IF p_user_id IS NULL THEN
     RAISE EXCEPTION 'Authenticated user is required to claim invitation';
+  END IF;
+  IF p_user_id IS DISTINCT FROM nullif(current_setting('loomstack.user_id', true), '')::uuid THEN
+    RAISE EXCEPTION 'Cannot claim invitation on behalf of another user';
   END IF;
 
   SELECT * INTO inv

@@ -1,15 +1,15 @@
 # Production Readiness Checklist (Do NOT Deploy Until Signed Off)
 
 ## Database & Migration Authority
-- [ ] Dedicated non-owner, non-runtime migration role provisioned for production.
-- [ ] `migration_runner.py replay` verified on an empty isolated validation database.
-- [ ] Pending migrations (`operational_security_hardening`, `customer_portal_onboarding`, `provisional_policies_and_audit`) applied and verified on validation branch first.
+- [x] Dedicated non-owner, non-runtime migration role (`loomstack_migrator`) provisioned and verified on Neon validation (`NOSUPERUSER`, `NOBYPASSRLS`, zero privileged memberships, append-only `schema_migrations`). Production role provisioning remains pending authorization.
+- [ ] `migration_runner.py replay` verified on an empty isolated validation database (pending external Postgres / disposable Neon branch).
+- [x] Pending migrations (`operational_security_hardening`, `customer_portal_onboarding`, `provisional_policies_and_audit`) applied and verified idempotent on Neon validation branch (`46/46 applied-verified`, `4/4 legacy-preserved`).
 - [ ] Automated Neon point-in-time recovery / backup schedule and restore drill completed.
 - [ ] Rollback SQL / snapshot strategy verified before cutover.
 
 ## Security & Credentials
 - [ ] Strong unique `SECRET_KEY`, `DATABASE_CONTEXT_SIGNING_KEY`, and `LOOMSTACK_CONTEXT_SIGNING_KEY` stored in secret manager (no dev fallbacks).
-- [ ] `loomstack_app` confirmed non-superuser, `rolbypassrls = false`, no `DELETE`/`TRUNCATE` on financial tables, no access to `loomstack_private.context_signing_key` or `schema_migrations` writes.
+- [x] On Neon validation, `loomstack_app` confirmed non-superuser, `rolbypassrls = false`, no `DELETE`/`TRUNCATE` on financial tables, append-only `payment_receipt`/`payment_allocation`/`accounting_period_reopen_audit`, no access to `loomstack_private.context_signing_key` or `schema_migrations` writes (25/25 live security assertions passed). Re-verify on production before cutover.
 - [ ] Production Android release keystore configured via CI secrets (do not use debug signing).
 - [ ] HTTPS enforced everywhere (`cleartextTrafficPermitted="false"` verified in release APK).
 - [ ] External provider credentials (Email/SMTP/Gmail, WhatsApp Cloud API, GST verification, S3/R2 object storage) provisioned and tested end-to-end.

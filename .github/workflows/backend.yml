@@ -2,7 +2,7 @@ name: Backend checks
 
 on:
   push:
-    branches: ["main", "development"]
+    branches: ["main", "development", "database/production-hardening"]
   pull_request:
 
 jobs:
@@ -19,5 +19,6 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - run: pip install -r requirements.txt
+      - run: python scripts/migration_runner.py validate
       - run: ruff check .
       - run: pytest

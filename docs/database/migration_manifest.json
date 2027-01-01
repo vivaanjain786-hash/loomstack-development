@@ -655,7 +655,7 @@
     {
       "migration_id": "20270101_operational_security_hardening",
       "path": "docs/database/20270101_operational_security_hardening.sql",
-      "sha256": "a5030d601a90ee5a7666a824b6db200b5a88548153853fd7af166985eabd4949",
+      "sha256": "d5688f480690792cdbea8b2023b000fbcdb350cd561754b8bd8b11c51cbafee4",
       "depends_on": [
         "20261226_signed_context_customer_rls",
         "20261226_signed_context_tenant_write_scope",
@@ -682,7 +682,7 @@
     {
       "migration_id": "20270101_customer_portal_onboarding",
       "path": "docs/database/20270101_customer_portal_onboarding.sql",
-      "sha256": "5fad7ce50a3b9f5c6c1b707f4c82d7212d3a070c60be3b5940e70a624a915f1d",
+      "sha256": "bb8a68a4c6e033ac41cd2f8048e6af5c53e21b5105039d52af14cc520e38b26f",
       "depends_on": [
         "20270101_operational_security_hardening"
       ],

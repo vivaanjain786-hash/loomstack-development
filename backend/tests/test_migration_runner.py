@@ -122,7 +122,8 @@ def test_compute_status_preserves_legacy_rows_and_flags_mismatches(tmp_path):
 def test_authority_guard_blocks_runtime_and_owner_and_non_validation_branch():
     def fake_conn(role, session_role, db, project, branch, is_super=False, bypass=False):
         conn = MagicMock()
-        conn.execute.return_value.mappings.return_value.one.return_value = {
+        target_res = MagicMock()
+        target_res.mappings.return_value.one.return_value = {
             "current_role": role,
             "session_role": session_role,
             "database_name": db,
@@ -131,6 +132,9 @@ def test_authority_guard_blocks_runtime_and_owner_and_non_validation_branch():
             "is_super": is_super,
             "bypass_rls": bypass,
         }
+        member_res = MagicMock()
+        member_res.all.return_value = []
+        conn.execute.side_effect = [target_res, member_res]
         return conn
 
     with pytest.raises(RuntimeError, match="Runtime role"):
@@ -195,12 +199,15 @@ def test_apply_skips_applied_and_blocks_checksum_mismatch(tmp_path):
         "is_super": False,
         "bypass_rls": False,
     }
+    member_res = MagicMock()
+    member_res.all.return_value = []
     regclass_result = MagicMock()
     regclass_result.scalar_one.return_value = True
     ledger_rows = MagicMock()
     ledger_rows.all.return_value = [("m1", entries[0].sha256)]
     conn.execute.side_effect = [
         target_result,
+        member_res,
         MagicMock(),  # advisory lock
         MagicMock(),  # create table if not exists
         regclass_result,
@@ -213,3 +220,34 @@ def test_apply_skips_applied_and_blocks_checksum_mismatch(tmp_path):
         {"migration_id": "m2", "action": "applied"},
     ]
     conn.exec_driver_sql.assert_called_once_with("SELECT 2")
+
+
+def test_normalized_lf_checksum_matches_across_crlf_and_lf(tmp_path):
+    from migrations.ledger import normalized_lf_checksum
+
+    lf_file = tmp_path / "a_lf.sql"
+    crlf_file = tmp_path / "a_crlf.sql"
+    lf_file.write_bytes(b"SELECT 1;\nSELECT 2;\n")
+    crlf_file.write_bytes(b"SELECT 1;\r\nSELECT 2;\r\n")
+    assert normalized_lf_checksum(lf_file) == normalized_lf_checksum(crlf_file)
+    assert hashlib.sha256(lf_file.read_bytes()).hexdigest() == normalized_lf_checksum(crlf_file)
+
+
+def test_authority_guard_blocks_inherited_privileged_role():
+    conn = MagicMock()
+    target_res = MagicMock()
+    target_res.mappings.return_value.one.return_value = {
+        "current_role": "loomstack_migrator",
+        "session_role": "loomstack_migrator",
+        "database_name": "neondb",
+        "project_id": mr.EXPECTED_NEON_PROJECT_ID,
+        "branch_id": mr.EXPECTED_NEON_BRANCH_ID,
+        "is_super": False,
+        "bypass_rls": False,
+    }
+    member_res = MagicMock()
+    member_res.all.return_value = [("neondb_owner",)]
+    conn.execute.side_effect = [target_res, member_res]
+    with pytest.raises(RuntimeError, match="privileged role"):
+        mr.assert_migration_authority(conn)
+

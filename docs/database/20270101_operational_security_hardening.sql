@@ -57,11 +57,14 @@ AS $f$
     )
     AND EXISTS (
       SELECT 1
-      FROM public.tenant_user_access tua
-      WHERE tua.user_id = nullif(current_setting('loomstack.user_id', true), '')::uuid
-        AND tua.tenant_id = nullif(current_setting('loomstack.tenant_id', true), '')::uuid
+      FROM public.company c
+      JOIN public.tenant_user_access tua
+        ON tua.tenant_id = c.tenant_id
+      WHERE c.company_id = target_company_id
+        AND c.status = 'ACTIVE'
+        AND c.tenant_id = nullif(current_setting('loomstack.tenant_id', true), '')::uuid
+        AND tua.user_id = nullif(current_setting('loomstack.user_id', true), '')::uuid
         AND tua.access_status = 'ACTIVE'
-        AND tua.revoked_at IS NULL
     );
 $f$;
 

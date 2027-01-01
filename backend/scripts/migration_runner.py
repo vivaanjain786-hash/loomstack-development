@@ -72,10 +72,12 @@ class ManifestError(ValueError):
     """Raised when the migration manifest fails validation."""
 
 
-def _driver_url(raw_url: str):
+def _driver_url(raw_url: str, *, require_direct: bool = False):
     url = make_url(raw_url)
     if url.drivername.lower() in {"postgres", "postgresql"}:
-        return url.set(drivername="postgresql+psycopg")
+        url = url.set(drivername="postgresql+psycopg")
+    if require_direct and url.host and "-pooler." in url.host:
+        url = url.set(host=url.host.replace("-pooler.", ".", 1))
     return url
 
 
@@ -269,6 +271,24 @@ def assert_migration_authority(
             raise RuntimeError(f"Role {role!r} is prohibited on the Neon validation branch.")
         if row["is_super"] or row["bypass_rls"]:
             raise RuntimeError("Superuser/BYPASSRLS roles are prohibited on Neon validation.")
+        priv_memberships = connection.execute(
+            text(
+                """
+                SELECT r.rolname
+                FROM pg_auth_members am
+                JOIN pg_roles r ON r.oid = am.roleid
+                JOIN pg_roles m ON m.oid = am.member
+                WHERE m.rolname = :role
+                  AND r.rolname IN ('neondb_owner', 'neon_superuser', 'cloud_admin')
+                """
+            ),
+            {"role": role},
+        ).all()
+        if priv_memberships:
+            names = [m[0] for m in priv_memberships]
+            raise RuntimeError(
+                f"Migration role {role!r} must not inherit privileged roles: {names}"
+            )
     elif allow_isolated_db:
         if (
             row["project_id"] == EXPECTED_NEON_PROJECT_ID
@@ -399,7 +419,10 @@ def apply_migrations(
             raise ManifestError(f"Checksum changed during apply for {entry.migration_id}")
 
         for statement in split_sql_statements(source):
-            connection.exec_driver_sql(statement)
+            # Escape literal '%' for psycopg/SQLAlchemy exec_driver_sql parameter scanning
+            # (e.g., PostgreSQL format('%I.%I') inside DO $$ blocks).
+            safe_sql = statement.replace("%", "%%") if "%" in statement else statement
+            connection.exec_driver_sql(safe_sql)
 
         connection.execute(
             text(
@@ -428,6 +451,7 @@ def _resolve_db_url(args: argparse.Namespace) -> str:
         return raw
     if args.command == "status":
         url_keys = (
+            "LOOMSTACK_VALIDATION_MIGRATOR_URL",
             "LOOMSTACK_VALIDATION_PROVISION_DATABASE_URL",
             "LOOMSTACK_VALIDATION_DATABASE_URL",
         )
@@ -436,12 +460,13 @@ def _resolve_db_url(args: argparse.Namespace) -> str:
             if raw:
                 return raw
         raise RuntimeError("No validation database URL configured.")
-    raw = os.getenv("LOOMSTACK_VALIDATION_PROVISION_DATABASE_URL", "").strip()
-    if not raw:
-        raise RuntimeError(
-            "LOOMSTACK_VALIDATION_PROVISION_DATABASE_URL is required for migration execution."
-        )
-    return raw
+    for key in ("LOOMSTACK_VALIDATION_MIGRATOR_URL", "LOOMSTACK_VALIDATION_PROVISION_DATABASE_URL"):
+        raw = os.getenv(key, "").strip()
+        if raw:
+            return raw
+    raise RuntimeError(
+        "LOOMSTACK_VALIDATION_MIGRATOR_URL is required for migration execution."
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -487,7 +512,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"ok": False, "stage": "config", "error": str(exc)}, indent=2))
         return 2
 
-    engine = create_engine(_driver_url(raw_url), pool_pre_ping=True)
+    engine = create_engine(
+        _driver_url(raw_url, require_direct=True),
+        pool_pre_ping=True,
+    )
     try:
         if args.command == "status":
             with engine.connect() as conn, conn.begin():

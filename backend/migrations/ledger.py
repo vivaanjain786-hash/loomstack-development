@@ -8,7 +8,13 @@ from pathlib import Path
 
 
 def migration_checksum(path: Path) -> str:
+    """Return exact raw-byte SHA-256 hex digest of a migration SQL file."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def normalized_lf_checksum(path: Path) -> str:
+    """Return LF-normalized SHA-256 hex digest for cross-platform drift diagnostics."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def migration_action(stored_checksum: str | None, expected_checksum: str) -> str:
