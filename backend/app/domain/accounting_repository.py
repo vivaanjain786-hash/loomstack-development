@@ -130,34 +130,15 @@ def post_sales_invoice(connection: Connection, company_id: UUID, invoice_id: UUI
 
 
 def post_customer_payment(connection: Connection, company_id: UUID, receipt_id: UUID):
-    receipt = connection.execute(
-        text("""
-            SELECT amount FROM public.payment_receipt
-            WHERE payment_receipt_id=:id AND company_id=:company_id
-        """),
-        {"id": receipt_id, "company_id": company_id},
-    ).scalar_one()
-    allocated = connection.execute(
-        text("""
-            SELECT COALESCE(SUM(amount), 0) FROM public.payment_allocation
-            WHERE payment_receipt_id=:id AND company_id=:company_id AND reversed_at IS NULL
-        """),
-        {"id": receipt_id, "company_id": company_id},
-    ).scalar_one()
-    amount = Decimal(str(receipt))
-    allocated_amount = Decimal(str(allocated))
-    return _post(
-        connection,
-        company_id,
-        "PAYMENT_RECEIPT",
-        receipt_id,
-        "CUSTOMER_PAYMENT",
-        [
-            ("bank", amount, Decimal("0")),
-            ("receivables", Decimal("0"), allocated_amount),
-            ("unapplied_receipts", Decimal("0"), amount - allocated_amount),
-        ],
-    )
+    try:
+        with connection.begin_nested():
+            connection.execute(
+                text("SELECT public.generate_payment_journal(:company,:source)"),
+                {"company": company_id, "source": receipt_id},
+            ).scalar_one()
+    except DBAPIError:
+        return "PENDING_ACCOUNTING"
+    return "JOURNAL_GENERATED"
 
 
 def post_credit_debit_note(connection: Connection, company_id: UUID, note_id: UUID):
