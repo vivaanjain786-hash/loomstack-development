@@ -3,6 +3,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import DBAPIError
 
 from app.domain.accounting import AccountingEngine, JournalLine
 
@@ -111,47 +112,21 @@ def _post(
     return "POSTED"
 
 
+def generate_queued_invoice(connection: Connection, company_id: UUID, kind: str, source_id: UUID):
+    # Preserve the operational transaction if accounting configuration is incomplete.
+    try:
+        with connection.begin_nested():
+            connection.execute(
+                text("SELECT public.generate_invoice_journal(:company, :kind, :source)"),
+                {"company": company_id, "kind": kind, "source": source_id},
+            ).scalar_one()
+    except DBAPIError:
+        return "PENDING_ACCOUNTING"
+    return "JOURNAL_GENERATED"
+
+
 def post_sales_invoice(connection: Connection, company_id: UUID, invoice_id: UUID):
-    invoice = (
-        connection.execute(
-            text("""
-            SELECT grand_total, taxable_total, tax_total, rounding_adjustment
-            FROM public.sales_invoice WHERE invoice_id=:id AND company_id=:company_id
-        """),
-            {"id": invoice_id, "company_id": company_id},
-        )
-        .mappings()
-        .one()
-    )
-    taxes = (
-        connection.execute(
-            text("""
-            SELECT COALESCE(SUM((tax_components->>'CGST')::numeric), 0) AS cgst,
-                   COALESCE(SUM((tax_components->>'SGST')::numeric), 0) AS sgst,
-                   COALESCE(SUM((tax_components->>'IGST')::numeric), 0) AS igst
-            FROM public.sales_invoice_line WHERE invoice_id=:id
-        """),
-            {"id": invoice_id},
-        )
-        .mappings()
-        .one()
-    )
-    zero = Decimal("0")
-    return _post(
-        connection,
-        company_id,
-        "SALES_INVOICE",
-        invoice_id,
-        "SALES_INVOICE",
-        [
-            ("receivables", Decimal(str(invoice["grand_total"])), zero),
-            ("revenue", zero, Decimal(str(invoice["taxable_total"]))),
-            ("cgst_payable", zero, Decimal(str(taxes["cgst"]))),
-            ("sgst_payable", zero, Decimal(str(taxes["sgst"]))),
-            ("igst_payable", zero, Decimal(str(taxes["igst"]))),
-            ("rounding_gain", zero, max(zero, Decimal(str(invoice["rounding_adjustment"])))),
-        ],
-    )
+    return generate_queued_invoice(connection, company_id, "SALES_INVOICE", invoice_id)
 
 
 def post_customer_payment(connection: Connection, company_id: UUID, receipt_id: UUID):
