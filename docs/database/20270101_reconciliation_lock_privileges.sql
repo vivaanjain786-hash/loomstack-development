@@ -1,0 +1,11 @@
+BEGIN;
+ALTER FUNCTION public.guard_bank_match() SECURITY DEFINER;
+ALTER FUNCTION public.guard_bank_match() SET search_path TO pg_catalog, public;
+REVOKE ALL ON FUNCTION public.guard_bank_match() FROM PUBLIC;
+ALTER FUNCTION public.guard_payable_allocation() SECURITY DEFINER;
+ALTER FUNCTION public.guard_payable_allocation() SET search_path TO pg_catalog, public;
+REVOKE ALL ON FUNCTION public.guard_payable_allocation() FROM PUBLIC;
+ALTER FUNCTION public.guard_receivable_allocation() SECURITY DEFINER;
+ALTER FUNCTION public.guard_receivable_allocation() SET search_path TO pg_catalog, public;
+REVOKE ALL ON FUNCTION public.guard_receivable_allocation() FROM PUBLIC;
+COMMIT;
