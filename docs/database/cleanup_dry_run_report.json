@@ -1,0 +1,299 @@
+{
+  "dry_run": true,
+  "deleted_records": 0,
+  "target": {
+    "current_user": "neondb_owner",
+    "current_database": "neondb",
+    "pid": "round-sunset-88148264",
+    "bid": "br-wandering-bar-bio3699x"
+  },
+  "users_count": 12,
+  "users": [
+    {
+      "user_id": "820e3e2e-0c23-4ed7-8c87-8b16ac31ecb7",
+      "email": "rajeshjain8868.rj@gmail.com",
+      "full_name": "Rajesh Jain",
+      "status": "INVITED",
+      "has_password": false,
+      "roles": [
+        "SUPER_ADMIN"
+      ],
+      "companies": [
+        "MEGHAJI",
+        "SOLO"
+      ],
+      "created_at": "2026-12-22 03:15:34.138399+00",
+      "category": "PRESERVE_REAL_OWNER_OR_ADMIN",
+      "fk_dependencies": {
+        "accounting_access_grant.granted_by": 18,
+        "accounting_access_grant.user_id": 10,
+        "review_decision.reviewer_id": 1,
+        "tenant_user_access.user_id": 1,
+        "user_company_access.granted_by": 2,
+        "user_company_access.user_id": 2,
+        "user_role.user_id": 1
+      }
+    },
+    {
+      "user_id": "11ad5367-9188-42ad-9896-d5b9a9e505dd",
+      "email": "demo-portal-user@example.invalid",
+      "full_name": "DEMO PORTAL USER \u2014 NOT REAL",
+      "status": "INVITED",
+      "has_password": false,
+      "roles": [],
+      "companies": [],
+      "created_at": "2026-12-22 03:24:14.547445+00",
+      "category": "TEST_OR_SYNTHETIC_CANDIDATE",
+      "fk_dependencies": {
+        "customer_portal_membership.user_id": 1
+      }
+    },
+    {
+      "user_id": "67ef8787-72e4-4215-950d-a6d26998d02c",
+      "email": "loomstack-rls-67ef8787-72e4-4215-950d-a6d26998d02c@example.invalid",
+      "full_name": "Synthetic RLS test 67ef8787",
+      "status": "ACTIVE",
+      "has_password": false,
+      "roles": [],
+      "companies": [
+        "RLS-A-917F0CB6F060"
+      ],
+      "created_at": "2026-12-26 10:49:13.701414+00",
+      "category": "TEST_OR_SYNTHETIC_CANDIDATE",
+      "fk_dependencies": {
+        "customer_portal_membership.user_id": 1,
+        "tenant_user_access.user_id": 1,
+        "user_company_access.user_id": 1
+      }
+    },
+    {
+      "user_id": "ff1140ac-c6c5-41dc-8b4f-ae4eaf9b55d1",
+      "email": "loomstack-rls-ff1140ac-c6c5-41dc-8b4f-ae4eaf9b55d1@example.invalid",
+      "full_name": "Synthetic RLS test ff1140ac",
+      "status": "ACTIVE",
+      "has_password": false,
+      "roles": [],
+      "companies": [
+        "RLS-V-917F0CB6F060"
+      ],
+      "created_at": "2026-12-26 10:49:13.701414+00",
+      "category": "TEST_OR_SYNTHETIC_CANDIDATE",
+      "fk_dependencies": {
+        "tenant_user_access.user_id": 1,
+        "user_company_access.revoked_by": 1,
+        "user_company_access.user_id": 1
+      }
+    },
+    {
+      "user_id": "f3d54262-051a-4465-8c32-d7c74d8765ef",
+      "email": "loomstack-rls-f3d54262-051a-4465-8c32-d7c74d8765ef@example.invalid",
+      "full_name": "Synthetic RLS test f3d54262",
+      "status": "ACTIVE",
+      "has_password": false,
+      "roles": [],
+      "companies": [],
+      "created_at": "2026-12-26 10:49:13.701414+00",
+      "category": "TEST_OR_SYNTHETIC_CANDIDATE",
+      "fk_dependencies": {
+        "customer_portal_membership.user_id": 1,
+        "tenant_user_access.user_id": 1
+      }
+    },
+    {
+      "user_id": "f6ef22ac-b32e-47b6-9e30-afe2182ef81c",
+      "email": "rls-no-tenant-917f0cb6f060@example.invalid",
+      "full_name": "Synthetic RLS no tenant test",
+      "status": "ACTIVE",
+      "has_password": false,
+      "roles": [],
+      "companies": [
+        "RLS-A-917F0CB6F060"
+      ],
+      "created_at": "2027-01-01 09:56:03.224949+00",
+      "category": "TEST_OR_SYNTHETIC_CANDIDATE",
+      "fk_dependencies": {
+        "user_company_access.user_id": 1
+      }
+    },
+    {
+      "user_id": "83a7e5b5-4a1d-47d7-8bf7-decf0c88d252",
+      "email": "vivaanjain786@gmail.com",
+      "full_name": "Vivaan Jain",
+      "status": "INVITED",
+      "has_password": false,
+      "roles": [],
+      "companies": [
+        "MEGHAJI",
+        "SOLO"
+      ],
+      "created_at": "2027-01-01 09:59:39.210141+00",
+      "category": "PRESERVE_REAL_OWNER_OR_ADMIN",
+      "fk_dependencies": {
+        "accounting_access_grant.user_id": 8,
+        "tenant_user_access.user_id": 1,
+        "user_company_access.user_id": 2
+      }
+    },
+    {
+      "user_id": "ccc9e3a5-f981-4424-a90f-d6fb67f45b8c",
+      "email": "accounting-maker-917f0cb6f060@example.invalid",
+      "full_name": "Synthetic accounting maker",
+      "status": "ACTIVE",
+      "has_password": false,
+      "roles": [],
+      "companies": [
+        "RLS-A-917F0CB6F060"
+      ],
+      "created_at": "2027-01-01 10:02:53.238546+00",
+      "category": "TEST_OR_SYNTHETIC_CANDIDATE",
+      "fk_dependencies": {
+        "accounting_access_grant.granted_by": 6,
+        "accounting_access_grant.user_id": 6,
+        "tenant_user_access.user_id": 1,
+        "user_company_access.user_id": 1
+      }
+    },
+    {
+      "user_id": "f7f3ef82-5617-4517-9aeb-d08a0b1caa7f",
+      "email": "accounting-checker-917f0cb6f060@example.invalid",
+      "full_name": "Synthetic accounting checker",
+      "status": "ACTIVE",
+      "has_password": false,
+      "roles": [],
+      "companies": [
+        "RLS-A-917F0CB6F060"
+      ],
+      "created_at": "2027-01-01 10:02:53.238546+00",
+      "category": "TEST_OR_SYNTHETIC_CANDIDATE",
+      "fk_dependencies": {
+        "accounting_access_grant.granted_by": 3,
+        "accounting_access_grant.user_id": 3,
+        "tenant_user_access.user_id": 1,
+        "user_company_access.user_id": 1
+      }
+    },
+    {
+      "user_id": "5801151a-26c0-4e79-a486-c7a64ad68121",
+      "email": "sheetaljain0208@gmail.com",
+      "full_name": "Sheetal Jan",
+      "status": "ACTIVE",
+      "has_password": true,
+      "roles": [],
+      "companies": [],
+      "created_at": "2027-01-01 17:15:39.675329+00",
+      "category": "REVIEW_AMBIGUOUS_NAMED_ACCOUNT",
+      "fk_dependencies": {
+        "audit_event.actor_user_id": 3,
+        "auth_session.user_id": 3,
+        "auth_user_security.user_id": 1
+      }
+    },
+    {
+      "user_id": "4f8426bd-f6e0-4a1f-8bb5-463428b1f9ed",
+      "email": "yuvanjain1506@gmail.com",
+      "full_name": "Yuvan Jain",
+      "status": "ACTIVE",
+      "has_password": true,
+      "roles": [],
+      "companies": [],
+      "created_at": "2027-01-01 17:19:21.607169+00",
+      "category": "REVIEW_AMBIGUOUS_NAMED_ACCOUNT",
+      "fk_dependencies": {
+        "audit_event.actor_user_id": 3,
+        "auth_session.user_id": 1,
+        "auth_user_security.user_id": 1,
+        "auth_verification_challenge.user_id": 2
+      }
+    },
+    {
+      "user_id": "aefd0bc0-9bcc-4d91-a94c-b29a7a97e4b3",
+      "email": "jashshingala24@gmail.com",
+      "full_name": "Jash",
+      "status": "ACTIVE",
+      "has_password": true,
+      "roles": [],
+      "companies": [],
+      "created_at": "2027-01-02 04:47:48.732502+00",
+      "category": "REVIEW_AMBIGUOUS_NAMED_ACCOUNT",
+      "fk_dependencies": {
+        "audit_event.actor_user_id": 3,
+        "auth_session.user_id": 1,
+        "auth_user_security.user_id": 1,
+        "auth_verification_challenge.user_id": 2
+      }
+    }
+  ],
+  "customer_identities_count": 4,
+  "customer_identities": [
+    {
+      "customer_identity_id": "6a9c9053-0dde-42dd-a271-904be663c6df",
+      "legal_name": "DEMO CUSTOMER \u2014 NOT REAL",
+      "pan": "AAAAA0000A",
+      "gstin": null,
+      "accounts": 1,
+      "sales_orders": 1,
+      "sales_invoices": 1,
+      "memberships": 1
+    },
+    {
+      "customer_identity_id": "11f9ba33-e9db-4d6f-910b-8239c48df011",
+      "legal_name": null,
+      "pan": null,
+      "gstin": "RLS11F9BA33E9DB",
+      "accounts": 1,
+      "sales_orders": 0,
+      "sales_invoices": 0,
+      "memberships": 1
+    },
+    {
+      "customer_identity_id": "a96a3a33-7666-4893-892e-9d95fb89aca5",
+      "legal_name": null,
+      "pan": null,
+      "gstin": "RLSA96A3A337666",
+      "accounts": 1,
+      "sales_orders": 0,
+      "sales_invoices": 0,
+      "memberships": 0
+    },
+    {
+      "customer_identity_id": "9e95fc2a-0d97-4db9-8adf-ace8894802b6",
+      "legal_name": null,
+      "pan": null,
+      "gstin": "RLS9E95FC2A0D97",
+      "accounts": 1,
+      "sales_orders": 0,
+      "sales_invoices": 0,
+      "memberships": 1
+    }
+  ],
+  "companies": [
+    {
+      "company_id": "0d84c41e-6924-44ae-ba99-a1d47454591d",
+      "company_code": "MEGHAJI",
+      "legal_name": null
+    },
+    {
+      "company_id": "cd66eecb-29e3-41a2-85f9-830b6d10a877",
+      "company_code": "RLS-A-917F0CB6F060",
+      "legal_name": null
+    },
+    {
+      "company_id": "6b4f8734-9270-4cb0-806e-ab0ee2def193",
+      "company_code": "RLS-O-917F0CB6F060",
+      "legal_name": null
+    },
+    {
+      "company_id": "2458e911-65f0-496c-839e-b703bec3a782",
+      "company_code": "RLS-V-917F0CB6F060",
+      "legal_name": null
+    },
+    {
+      "company_id": "775d8770-38b7-40a5-94e2-580f6cd52818",
+      "company_code": "SOLO",
+      "legal_name": null
+    }
+  ],
+  "schema_migrations_count": 53,
+  "journal_entry_count": 0,
+  "audit_event_count": 10
+}

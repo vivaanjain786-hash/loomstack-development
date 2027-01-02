@@ -757,6 +757,21 @@
         "loomstack_auth_reset_password_with_otp"
       ],
       "creates_triggers": []
+    },
+    {
+      "migration_id": "20270103_pending_registration_and_whatsapp_webhooks",
+      "path": "docs/database/20270103_pending_registration_and_whatsapp_webhooks.sql",
+      "sha256": "4ccb2f03f0a72ec404c858459441169d9df132855562e31ace940d061bf35bed",
+      "depends_on": [
+        "20270102_auth_hardening_and_sessions",
+        "20270102_gmail_email_verification_and_dispatch",
+        "20270102_fix_auth_conflict_target"
+      ],
+      "category": "security-auth-dual-verify",
+      "mode": "apply",
+      "description": "Isolated 24h pending customer registrations requiring dual email+WhatsApp OTP verification before atomic app_user creation, plus idempotent WhatsApp webhook event store",
+      "replaces_functions": [],
+      "creates_triggers": []
     }
   ]
 }

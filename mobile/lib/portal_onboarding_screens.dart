@@ -53,16 +53,41 @@ class _CustomerRegisterPageState extends State<CustomerRegisterPage> {
       );
       if (!mounted) return;
       _password.clear();
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(
-          builder: (_) => CustomerPortalOnboardingPage(
-            api: widget.api,
-            initialEmailChallengeId: data['verification_challenge_id']?.toString(),
-            initialEmailResendAfter: data['resend_after']?.toString(),
-            initialNotice: data['message']?.toString(),
+      final regToken = data['registration_token']?.toString() ?? '';
+      if (data['account_created'] != true && regToken.isNotEmpty) {
+        HapticFeedback.lightImpact();
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => CustomerDualVerificationPage(
+              api: widget.api,
+              registrationToken: regToken,
+              initialEmail: data['email']?.toString() ?? _email.text.trim().toLowerCase(),
+              initialPhone: data['phone']?.toString() ?? _phone.text.trim(),
+              initialEmailChallengeId: data['email_challenge_id']?.toString(),
+              initialEmailResendAfter: data['email_resend_after']?.toString(),
+              initialEmailMode: data['email_provider_mode']?.toString() ?? 'SANDBOX',
+              initialEmailStatus: data['email_delivery_status']?.toString() ?? 'PENDING',
+              initialPhoneChallengeId: data['phone_challenge_id']?.toString(),
+              initialPhoneResendAfter: data['phone_resend_after']?.toString(),
+              initialPhoneMode: data['phone_provider_mode']?.toString() ?? 'SANDBOX',
+              initialPhoneStatus: data['phone_delivery_status']?.toString() ?? 'PENDING',
+              expiresAtIso: data['expires_at']?.toString(),
+              initialNotice: data['message']?.toString(),
+            ),
           ),
-        ),
-      );
+        );
+      } else {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => CustomerPortalOnboardingPage(
+              api: widget.api,
+              initialEmailChallengeId: data['verification_challenge_id']?.toString(),
+              initialEmailResendAfter: data['resend_after']?.toString(),
+              initialNotice: data['message']?.toString(),
+            ),
+          ),
+        );
+      }
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {
@@ -168,6 +193,472 @@ class _CustomerRegisterPageState extends State<CustomerRegisterPage> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Mandatory pre-account dual-verification screen.
+/// Neither a permanent app_user nor a session exists until BOTH the Email OTP
+/// (Gmail API) AND the WhatsApp OTP (Meta Cloud API v25.0) are verified.
+class CustomerDualVerificationPage extends StatefulWidget {
+  const CustomerDualVerificationPage({
+    required this.api,
+    required this.registrationToken,
+    required this.initialEmail,
+    required this.initialPhone,
+    this.initialEmailChallengeId,
+    this.initialEmailResendAfter,
+    this.initialEmailMode = 'SANDBOX',
+    this.initialEmailStatus = 'PENDING',
+    this.initialPhoneChallengeId,
+    this.initialPhoneResendAfter,
+    this.initialPhoneMode = 'SANDBOX',
+    this.initialPhoneStatus = 'PENDING',
+    this.expiresAtIso,
+    this.initialNotice,
+    super.key,
+  });
+
+  final LoomStackApi api;
+  final String registrationToken;
+  final String initialEmail;
+  final String initialPhone;
+  final String? initialEmailChallengeId;
+  final String? initialEmailResendAfter;
+  final String initialEmailMode;
+  final String initialEmailStatus;
+  final String? initialPhoneChallengeId;
+  final String? initialPhoneResendAfter;
+  final String initialPhoneMode;
+  final String initialPhoneStatus;
+  final String? expiresAtIso;
+  final String? initialNotice;
+
+  @override
+  State<CustomerDualVerificationPage> createState() =>
+      _CustomerDualVerificationPageState();
+}
+
+class _CustomerDualVerificationPageState
+    extends State<CustomerDualVerificationPage> {
+  final _emailOtp = TextEditingController();
+  final _phoneOtp = TextEditingController();
+
+  late String _email;
+  late String _phone;
+  String? _emailChallengeId;
+  String? _phoneChallengeId;
+  late String _emailMode;
+  late String _emailStatus;
+  late String _phoneMode;
+  late String _phoneStatus;
+  bool _emailVerified = false;
+  bool _phoneVerified = false;
+  bool _busy = false;
+  String? _error;
+  String? _notice;
+
+  int _emailCooldown = 0;
+  int _phoneCooldown = 0;
+  Timer? _emailTimer;
+  Timer? _phoneTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _email = widget.initialEmail;
+    _phone = widget.initialPhone;
+    _emailChallengeId = widget.initialEmailChallengeId;
+    _phoneChallengeId = widget.initialPhoneChallengeId;
+    _emailMode = widget.initialEmailMode;
+    _emailStatus = widget.initialEmailStatus;
+    _phoneMode = widget.initialPhoneMode;
+    _phoneStatus = widget.initialPhoneStatus;
+    _notice = widget.initialNotice;
+    _startCooldown('EMAIL', widget.initialEmailResendAfter);
+    _startCooldown('PHONE', widget.initialPhoneResendAfter);
+  }
+
+  @override
+  void dispose() {
+    _emailTimer?.cancel();
+    _phoneTimer?.cancel();
+    _emailOtp.dispose();
+    _phoneOtp.dispose();
+    super.dispose();
+  }
+
+  void _startCooldown(String channel, String? iso) {
+    if (iso == null || iso.isEmpty) return;
+    final target = DateTime.tryParse(iso);
+    if (target == null) return;
+    final secs = target.difference(DateTime.now()).inSeconds;
+    if (secs <= 0) return;
+    if (channel == 'EMAIL') {
+      _emailTimer?.cancel();
+      setState(() => _emailCooldown = secs);
+      _emailTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+        if (!mounted || _emailCooldown <= 1) {
+          t.cancel();
+          if (mounted) setState(() => _emailCooldown = 0);
+        } else {
+          setState(() => _emailCooldown -= 1);
+        }
+      });
+    } else {
+      _phoneTimer?.cancel();
+      setState(() => _phoneCooldown = secs);
+      _phoneTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+        if (!mounted || _phoneCooldown <= 1) {
+          t.cancel();
+          if (mounted) setState(() => _phoneCooldown = 0);
+        } else {
+          setState(() => _phoneCooldown -= 1);
+        }
+      });
+    }
+  }
+
+  Future<void> _pasteInto(TextEditingController ctrl) async {
+    final data = await Clipboard.getData('text/plain');
+    final digits = (data?.text ?? '').replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isEmpty) return;
+    HapticFeedback.selectionClick();
+    ctrl.text = digits.length > 6 ? digits.substring(0, 6) : digits;
+    ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
+  }
+
+  Future<void> _resend(String channel) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final res = await widget.api.resendPendingRegistrationOtp(
+        registrationToken: widget.registrationToken,
+        channel: channel,
+      );
+      if (!mounted) return;
+      HapticFeedback.lightImpact();
+      setState(() {
+        if (channel == 'EMAIL') {
+          _emailChallengeId = res['challenge_id']?.toString();
+          _emailMode = res['provider_mode']?.toString() ?? _emailMode;
+          _emailStatus = res['delivery_status']?.toString() ?? _emailStatus;
+        } else {
+          _phoneChallengeId = res['challenge_id']?.toString();
+          _phoneMode = res['provider_mode']?.toString() ?? _phoneMode;
+          _phoneStatus = res['delivery_status']?.toString() ?? _phoneStatus;
+        }
+        _notice = res['message']?.toString();
+      });
+      _startCooldown(channel, res['resend_after']?.toString());
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _verify(String channel) async {
+    final challengeId = channel == 'EMAIL' ? _emailChallengeId : _phoneChallengeId;
+    final code = (channel == 'EMAIL' ? _emailOtp.text : _phoneOtp.text).trim();
+    if (challengeId == null || challengeId.isEmpty) {
+      setState(() => _error = 'Request a verification code first.');
+      return;
+    }
+    if (code.length != 6) {
+      setState(() => _error = 'Enter the complete 6-digit verification code.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final res = await widget.api.verifyPendingRegistrationOtp(
+        registrationToken: widget.registrationToken,
+        channel: channel,
+        challengeId: challengeId,
+        code: code,
+      );
+      if (!mounted) return;
+      HapticFeedback.mediumImpact();
+      setState(() {
+        _emailVerified = res['email_verified'] == true;
+        _phoneVerified = res['phone_verified'] == true;
+        _notice = res['message']?.toString();
+        if (channel == 'EMAIL') {
+          _emailOtp.clear();
+          _emailTimer?.cancel();
+          _emailCooldown = 0;
+        } else {
+          _phoneOtp.clear();
+          _phoneTimer?.cancel();
+          _phoneCooldown = 0;
+        }
+      });
+      if (res['account_created'] == true) {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => CustomerPortalOnboardingPage(
+              api: widget.api,
+              initialNotice: res['message']?.toString(),
+            ),
+          ),
+        );
+      }
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _promptChangeContact(String channel) async {
+    final ctrl = TextEditingController(text: channel == 'EMAIL' ? _email : _phone);
+    final isEmail = channel == 'EMAIL';
+    final confirmed = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(isEmail ? 'Change email address' : 'Change WhatsApp number'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Changing this contact clears its verification status and sends a new 6-digit code.',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              keyboardType: isEmail ? TextInputType.emailAddress : TextInputType.phone,
+              decoration: InputDecoration(
+                labelText: isEmail ? 'New email address' : 'New WhatsApp number (+91...)',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Update & resend'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (confirmed == null || confirmed.isEmpty) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final res = await widget.api.changePendingRegistrationContact(
+        registrationToken: widget.registrationToken,
+        channel: channel,
+        email: isEmail ? confirmed.toLowerCase() : null,
+        phone: isEmail ? null : confirmed,
+      );
+      if (!mounted) return;
+      setState(() {
+        _email = res['email']?.toString() ?? _email;
+        _phone = res['phone']?.toString() ?? _phone;
+        _emailVerified = res['email_verified'] == true;
+        _phoneVerified = res['phone_verified'] == true;
+        if (isEmail) {
+          _emailChallengeId = res['challenge_id']?.toString();
+          _emailMode = res['provider_mode']?.toString() ?? _emailMode;
+          _emailStatus = res['delivery_status']?.toString() ?? _emailStatus;
+          _emailOtp.clear();
+        } else {
+          _phoneChallengeId = res['challenge_id']?.toString();
+          _phoneMode = res['provider_mode']?.toString() ?? _phoneMode;
+          _phoneStatus = res['delivery_status']?.toString() ?? _phoneStatus;
+          _phoneOtp.clear();
+        }
+        _notice = res['message']?.toString();
+      });
+      _startCooldown(channel, res['resend_after']?.toString());
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final completed = (_emailVerified ? 1 : 0) + (_phoneVerified ? 1 : 0);
+    return Scaffold(
+      backgroundColor: LoomStackBrand.surface,
+      appBar: AppBar(title: const Text('Verify email & WhatsApp')),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 480),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Step $completed of 2 complete',
+                    style: Theme.of(context).textTheme.labelLarge,
+                  ),
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: LinearProgressIndicator(
+                      value: completed / 2,
+                      minHeight: 8,
+                      color: const Color(0xFFC2410C),
+                      backgroundColor: const Color(0xFFE4E4E7),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Your permanent LoomStack account is created ONLY after both your email and WhatsApp number are verified. Temporary registrations expire after 24 hours.',
+                    style: TextStyle(fontSize: 13, color: LoomStackBrand.slate),
+                  ),
+                  const SizedBox(height: 14),
+                  if (_error != null) ...[
+                    StatusBanner(message: _error!),
+                    const SizedBox(height: 10),
+                  ],
+                  if (_notice != null) ...[
+                    StatusBanner(message: _notice!, isError: false),
+                    const SizedBox(height: 10),
+                  ],
+                  _buildChannelCard(
+                    channel: 'EMAIL',
+                    title: '1. Email verification',
+                    destination: _email,
+                    verified: _emailVerified,
+                    mode: _emailMode,
+                    status: _emailStatus,
+                    cooldown: _emailCooldown,
+                    controller: _emailOtp,
+                    hint: '6-digit email code',
+                  ),
+                  const SizedBox(height: 14),
+                  _buildChannelCard(
+                    channel: 'PHONE',
+                    title: '2. WhatsApp verification',
+                    destination: _phone,
+                    verified: _phoneVerified,
+                    mode: _phoneMode,
+                    status: _phoneStatus,
+                    cooldown: _phoneCooldown,
+                    controller: _phoneOtp,
+                    hint: '6-digit WhatsApp code',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChannelCard({
+    required String channel,
+    required String title,
+    required String destination,
+    required bool verified,
+    required String mode,
+    required String status,
+    required int cooldown,
+    required TextEditingController controller,
+    required String hint,
+  }) {
+    final isLive = mode.toUpperCase() == 'LIVE';
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  verified ? Icons.verified_rounded : Icons.schedule_rounded,
+                  color: verified ? LoomStackBrand.teal : const Color(0xFFC2410C),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                  ),
+                ),
+                if (!verified)
+                  TextButton(
+                    onPressed: _busy ? null : () => _promptChangeContact(channel),
+                    child: const Text('Change'),
+                  ),
+              ],
+            ),
+            Text(destination, style: const TextStyle(fontSize: 13)),
+            const SizedBox(height: 4),
+            Text(
+              verified
+                  ? 'Verified'
+                  : (isLive
+                      ? (status == 'SENT'
+                          ? 'Code sent ($mode) • Expires in 5 minutes'
+                          : 'Provider status: $status ($mode)')
+                      : 'Delivery mode: $mode ($status)'),
+              style: TextStyle(
+                fontSize: 12,
+                color: verified ? LoomStackBrand.teal : LoomStackBrand.slate,
+              ),
+            ),
+            if (!verified) ...[
+              const SizedBox(height: 10),
+              TextField(
+                controller: controller,
+                keyboardType: TextInputType.number,
+                maxLength: 6,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: InputDecoration(
+                  labelText: hint,
+                  counterText: '',
+                  suffixIcon: IconButton(
+                    tooltip: 'Paste code',
+                    icon: const Icon(Icons.paste, size: 18),
+                    onPressed: () => _pasteInto(controller),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: (_busy || cooldown > 0) ? null : () => _resend(channel),
+                      child: Text(cooldown > 0 ? 'Resend in ${cooldown}s' : 'Resend code'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: _busy ? null : () => _verify(channel),
+                      child: Text(_busy ? 'Checking…' : 'Verify'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
         ),
       ),
     );

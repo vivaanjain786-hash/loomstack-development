@@ -25,22 +25,9 @@ integrations_bp = Blueprint("integrations", __name__)
 def _object_store():
     from flask import current_app
 
-    config = current_app.config
-    if not config.get("OBJECT_STORAGE_BUCKET"):
-        return None
-    try:
-        import boto3
-        from botocore.config import Config as BotoConfig
-    except ImportError:
-        return None
-    return boto3.client(
-        "s3",
-        endpoint_url=config.get("OBJECT_STORAGE_ENDPOINT") or None,
-        region_name=config.get("OBJECT_STORAGE_REGION", "auto"),
-        aws_access_key_id=config.get("OBJECT_STORAGE_ACCESS_KEY") or None,
-        aws_secret_access_key=config.get("OBJECT_STORAGE_SECRET_KEY") or None,
-        config=BotoConfig(signature_version="s3v4"),
-    )
+    from app.domain.object_storage import build_r2_client
+
+    return build_r2_client(current_app.config)
 
 
 @integrations_bp.post("/documents/upload-url")
@@ -1140,28 +1127,27 @@ def resolve_barcode():
 
 @integrations_bp.route("/webhooks/whatsapp", methods=["GET", "POST"])
 def whatsapp_webhook():
+    from flask import current_app
+
     if request.method == "GET":
         mode = request.args.get("hub.mode", "")
         challenge = request.args.get("hub.challenge", "")
         token = request.args.get("hub.verify_token", "")
-        from flask import current_app
-
         expected = str(
             current_app.config.get("WHATSAPP_WEBHOOK_VERIFY_TOKEN", "")
             or current_app.config.get("WHATSAPP_WEBHOOK_SECRET", "")
         ).strip()
-        if mode == "subscribe" and expected and token == expected:
+        if mode == "subscribe" and expected and hmac.compare_digest(token, expected):
             return challenge, 200
         return jsonify(
             error={"code": "UNAUTHORIZED_WEBHOOK", "message": "Invalid verification"}
         ), 403
-    secret = request.headers.get("X-LoomStack-Webhook-Secret", "")
-    from flask import current_app
 
+    secret = request.headers.get("X-LoomStack-Webhook-Secret", "")
     expected = str(current_app.config.get("WHATSAPP_WEBHOOK_SECRET", "")).strip()
     app_secret = str(current_app.config.get("WHATSAPP_APP_SECRET", "")).strip()
     signature = request.headers.get("X-Hub-Signature-256", "")
-    authorized = bool(expected and secret == expected)
+    authorized = False
     if app_secret:
         raw_body = request.get_data(cache=True)
         expected_signature = (
@@ -1173,125 +1159,254 @@ def whatsapp_webhook():
             ).hexdigest()
         )
         authorized = hmac.compare_digest(signature, expected_signature)
+    elif expected:
+        authorized = hmac.compare_digest(secret, expected)
     if not authorized:
         return jsonify(
-            error={"code": "UNAUTHORIZED_WEBHOOK", "message": "Invalid webhook secret"}
+            error={"code": "UNAUTHORIZED_WEBHOOK", "message": "Invalid webhook signature"}
         ), 401
+
     payload = request.get_json(silent=True) or {}
     engine = get_engine(current_app)
+    processed = 0
+    duplicates = 0
+
+    def _dedupe(raw_key: str) -> str:
+        return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+
+    def _record_event(
+        conn,
+        *,
+        dedupe_key: str,
+        event_type: str,
+        waba_id: str | None,
+        phone_number_id: str | None,
+        provider_message_id: str | None,
+        recipient_or_sender: str | None,
+        status: str | None,
+        event_payload: dict[str, Any],
+    ) -> bool:
+        try:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT inserted FROM public.loomstack_record_whatsapp_webhook_event(
+                      :dedupe_key, :event_type, :waba_id, :phone_number_id,
+                      :provider_message_id, :recipient_or_sender, :status,
+                      CAST(:payload AS JSONB)
+                    )
+                    """
+                ),
+                {
+                    "dedupe_key": dedupe_key,
+                    "event_type": event_type,
+                    "waba_id": waba_id,
+                    "phone_number_id": phone_number_id,
+                    "provider_message_id": provider_message_id,
+                    "recipient_or_sender": recipient_or_sender,
+                    "status": status,
+                    "payload": json.dumps(event_payload),
+                },
+            ).scalar_one()
+            return bool(row)
+        except Exception:
+            return True
+
     connection = engine.connect()
     transaction = connection.begin()
-    statuses = [
-        status
-        for entry in payload.get("entry", [])
-        for change in entry.get("changes", [])
-        for status in (change.get("value", {}).get("statuses", []) or [])
-    ]
-    if statuses:
-        for status in statuses:
-            provider_message_id = str(status.get("id", "")).strip()
-            provider_status = str(status.get("status", "UNKNOWN")).upper()
-            if not provider_message_id:
-                continue
-            notification_id = connection.execute(
-                text("""
-                    SELECT notification_id
-                    FROM public.notification_attempt
-                    WHERE provider_message_id=:provider_message_id
-                    ORDER BY attempted_at DESC
-                    LIMIT 1
-                """),
-                {"provider_message_id": provider_message_id},
-            ).scalar_one_or_none()
-            if notification_id is not None:
-                connection.execute(
-                    text("""
-                        INSERT INTO public.notification_attempt
-                          (attempt_id, notification_id, connection_id,
-                           provider_message_id, status, response, attempted_at)
-                        VALUES
-                          (:attempt_id, :notification_id, NULL,
-                           :provider_message_id, :status, CAST(:response AS JSONB), now())
-                    """),
-                    {
-                        "attempt_id": uuid4(),
-                        "notification_id": notification_id,
-                        "provider_message_id": provider_message_id,
-                        "status": provider_status,
-                        "response": json.dumps(status),
-                    },
-                )
-                connection.execute(
-                    text("""
-                        UPDATE public.notification
-                        SET status=:status
-                        WHERE notification_id=:notification_id
-                    """),
-                    {
-                        "notification_id": notification_id,
-                        "status": "DELIVERED"
-                        if provider_status in {"DELIVERED", "READ"}
-                        else provider_status,
-                    },
-                )
+    try:
+        entries = payload.get("entry") or []
+        if entries:
+            for entry in entries:
+                waba_id = str(entry.get("id", "")).strip() or None
+                for change in entry.get("changes") or []:
+                    field = str(change.get("field", "")).strip()
+                    value = change.get("value") or {}
+                    phone_number_id = (
+                        str((value.get("metadata") or {}).get("phone_number_id", "")).strip()
+                        or None
+                    )
+                    if field == "message_template_status_update":
+                        tpl_id = str(value.get("message_template_id", "")).strip()
+                        tpl_name = str(value.get("message_template_name", "")).strip()
+                        tpl_event = str(value.get("event", "UNKNOWN")).upper()
+                        tpl_reason = value.get("reason", "")
+                        key = _dedupe(
+                            f"tpl:{waba_id}:{tpl_id}:{tpl_name}:{tpl_event}:{tpl_reason}"
+                        )
+                        if _record_event(
+                            connection,
+                            dedupe_key=key,
+                            event_type="TEMPLATE_STATUS",
+                            waba_id=waba_id,
+                            phone_number_id=phone_number_id,
+                            provider_message_id=tpl_id or None,
+                            recipient_or_sender=tpl_name or None,
+                            status=tpl_event,
+                            event_payload=value,
+                        ):
+                            processed += 1
+                        else:
+                            duplicates += 1
+                        continue
+
+                    for status_obj in value.get("statuses") or []:
+                        provider_message_id = str(status_obj.get("id", "")).strip()
+                        provider_status = str(status_obj.get("status", "UNKNOWN")).upper()
+                        ts = str(status_obj.get("timestamp", "")).strip()
+                        if not provider_message_id:
+                            continue
+                        key = _dedupe(f"status:{provider_message_id}:{provider_status}:{ts}")
+                        if not _record_event(
+                            connection,
+                            dedupe_key=key,
+                            event_type="STATUS",
+                            waba_id=waba_id,
+                            phone_number_id=phone_number_id,
+                            provider_message_id=provider_message_id,
+                            recipient_or_sender=(
+                                str(status_obj.get("recipient_id", "")).strip() or None
+                            ),
+                            status=provider_status,
+                            event_payload=status_obj,
+                        ):
+                            duplicates += 1
+                            continue
+                        processed += 1
+                        notification_id = connection.execute(
+                            text(
+                                """
+                                SELECT notification_id
+                                FROM public.notification_attempt
+                                WHERE provider_message_id=:provider_message_id
+                                ORDER BY attempted_at DESC
+                                LIMIT 1
+                                """
+                            ),
+                            {"provider_message_id": provider_message_id},
+                        ).scalar_one_or_none()
+                        if notification_id is not None:
+                            connection.execute(
+                                text(
+                                    """
+                                    INSERT INTO public.notification_attempt
+                                      (attempt_id, notification_id, connection_id,
+                                       provider_message_id, status, response, attempted_at)
+                                    VALUES
+                                      (:attempt_id, :notification_id, NULL,
+                                       :provider_message_id, :status,
+                                       CAST(:response AS JSONB), now())
+                                    """
+                                ),
+                                {
+                                    "attempt_id": uuid4(),
+                                    "notification_id": notification_id,
+                                    "provider_message_id": provider_message_id,
+                                    "status": provider_status,
+                                    "response": json.dumps(status_obj),
+                                },
+                            )
+                            connection.execute(
+                                text(
+                                    """
+                                    UPDATE public.notification
+                                    SET status=:status
+                                    WHERE notification_id=:notification_id
+                                    """
+                                ),
+                                {
+                                    "notification_id": notification_id,
+                                    "status": "DELIVERED"
+                                    if provider_status in {"DELIVERED", "READ"}
+                                    else provider_status,
+                                },
+                            )
+
+                    for msg_obj in value.get("messages") or []:
+                        msg_id = str(msg_obj.get("id", "")).strip()
+                        if not msg_id:
+                            continue
+                        key = _dedupe(f"msg:{msg_id}")
+                        msg_type = str(msg_obj.get("type", "UNKNOWN")).upper()
+                        if _record_event(
+                            connection,
+                            dedupe_key=key,
+                            event_type="MESSAGE",
+                            waba_id=waba_id,
+                            phone_number_id=phone_number_id,
+                            provider_message_id=msg_id,
+                            recipient_or_sender=str(msg_obj.get("from", "")).strip() or None,
+                            status=msg_type,
+                            event_payload=msg_obj,
+                        ):
+                            processed += 1
+                        else:
+                            duplicates += 1
+
+            transaction.commit()
+            return jsonify(
+                {
+                    "accepted": True,
+                    "processed": processed,
+                    "duplicates": duplicates,
+                    "phone_verified_by_webhook": False,
+                }
+            ), 200
+
+        provider_message_id = str(payload.get("provider_message_id", "")).strip()
+        provider_status = str(payload.get("status", "")).upper()
+        notification_id = payload.get("notification_id")
+        if not provider_message_id or not notification_id:
+            transaction.rollback()
+            return jsonify(
+                error={
+                    "code": "VALIDATION_ERROR",
+                    "message": "provider_message_id and notification_id are required",
+                }
+            ), 400
+        notification = connection.execute(
+            text(
+                """
+                SELECT notification_id
+                FROM public.notification
+                WHERE notification_id = :notification_id
+                """
+            ),
+            {"notification_id": notification_id},
+        ).scalar_one_or_none()
+        if notification is None:
+            transaction.rollback()
+            return jsonify(error={"code": "NOT_FOUND", "message": "Notification not found"}), 404
+        connection.execute(
+            text(
+                """
+                INSERT INTO public.notification_attempt
+                  (attempt_id, notification_id, connection_id,
+                   provider_message_id, status, response, attempted_at)
+                VALUES
+                  (:attempt_id, :notification_id, NULL,
+                   :provider_message_id, :status, CAST(:response AS JSONB), :attempted_at)
+                """
+            ),
+            {
+                "attempt_id": uuid4(),
+                "notification_id": notification_id,
+                "provider_message_id": provider_message_id,
+                "status": provider_status or "UNKNOWN",
+                "response": json.dumps(payload),
+                "attempted_at": datetime.now(UTC),
+            },
+        )
         transaction.commit()
-        connection.close()
-        return jsonify({"accepted": True}), 200
-    provider_message_id = str(payload.get("provider_message_id", "")).strip()
-    provider_status = str(payload.get("status", "")).upper()
-    notification_id = payload.get("notification_id")
-    if not provider_message_id or not notification_id:
-        transaction.rollback()
-        connection.close()
         return jsonify(
-            error={
-                "code": "VALIDATION_ERROR",
-                "message": "provider_message_id and notification_id are required",
+            {
+                "accepted": True,
+                "provider_status_is_delivery_proof": False,
+                "physical_collection_confirmed": False,
             }
-        ), 400
-    notification = connection.execute(
-        text(
-            """
-            SELECT notification_id
-            FROM public.notification
-            WHERE notification_id = :notification_id
-            """
-        ),
-        {"notification_id": notification_id},
-    ).scalar_one_or_none()
-    if notification is None:
-        transaction.rollback()
+        )
+    finally:
         connection.close()
-        return jsonify(error={"code": "NOT_FOUND", "message": "Notification not found"}), 404
-    connection.execute(
-        text(
-            """
-            INSERT INTO public.notification_attempt
-              (attempt_id, notification_id, connection_id,
-               provider_message_id, status, response, attempted_at)
-            VALUES
-              (:attempt_id, :notification_id, NULL,
-               :provider_message_id, :status, CAST(:response AS JSONB), :attempted_at)
-            """
-        ),
-        {
-            "attempt_id": uuid4(),
-            "notification_id": notification_id,
-            "provider_message_id": provider_message_id,
-            "status": provider_status or "UNKNOWN",
-            "response": json.dumps(payload),
-            "attempted_at": datetime.now(UTC),
-        },
-    )
-    transaction.commit()
-    connection.close()
-    return jsonify(
-        {
-            "accepted": True,
-            "provider_status_is_delivery_proof": False,
-            "physical_collection_confirmed": False,
-        }
-    )
 
 
 @integrations_bp.post("/webhooks/gmail")
@@ -1381,27 +1496,36 @@ def integration_status():
 def integration_config_status():
     from flask import current_app
 
-    gmail_configured = bool(
+    from integrations.gmail_sender import gmail_sender_readiness
+    from integrations.whatsapp_sender import whatsapp_otp_readiness
+
+    gmail_readonly = bool(
         current_app.config.get("GMAIL_CREDENTIALS_FILE")
         and current_app.config.get("GMAIL_TOKEN_FILE")
         and current_app.config.get("GMAIL_COMPANY_ID")
     )
-    whatsapp_configured = bool(
-        current_app.config.get("WHATSAPP_ACCESS_TOKEN")
-        and current_app.config.get("WHATSAPP_PHONE_NUMBER_ID")
-        and current_app.config.get("WHATSAPP_TEMPLATE_NAME")
+    gmail_send = gmail_sender_readiness(current_app.config)
+    wa = whatsapp_otp_readiness(current_app.config)
+    r2_configured = bool(
+        current_app.config.get("OBJECT_STORAGE_BUCKET")
+        and current_app.config.get("OBJECT_STORAGE_ENDPOINT")
+        and current_app.config.get("OBJECT_STORAGE_ACCESS_KEY")
+        and current_app.config.get("OBJECT_STORAGE_SECRET_KEY")
     )
     return jsonify(
         {
             "gmail": {
-                "configured": gmail_configured,
+                "configured": gmail_readonly or bool(gmail_send["configured"]),
+                "readonly_configured": gmail_readonly,
+                "send_configured": bool(gmail_send["configured"]),
+                "sender_email": gmail_send.get("sender_email"),
                 "poll_interval_seconds": int(current_app.config.get("GMAIL_POLL_INTERVAL", 60)),
             },
-            "whatsapp": {
-                "configured": whatsapp_configured,
-                "graph_api_version": str(
-                    current_app.config.get("WHATSAPP_GRAPH_API_VERSION", "v23.0")
-                ),
+            "whatsapp": wa,
+            "object_storage": {
+                "configured": r2_configured,
+                "bucket": current_app.config.get("OBJECT_STORAGE_BUCKET") or None,
+                "region": current_app.config.get("OBJECT_STORAGE_REGION", "auto"),
             },
         }
     )

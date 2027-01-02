@@ -308,7 +308,124 @@ class LoomStackApi {
     if (response.statusCode >= 400) {
       throw _buildError(data, response.statusCode, fallback: 'Registration failed.');
     }
-    _applyAuthPayload(data);
+    if (data['session'] != null && data['session'].toString().isNotEmpty) {
+      _applyAuthPayload(data);
+    }
+    return data;
+  }
+
+  Future<Map<String, dynamic>> getPendingRegistrationStatus(
+    String registrationToken,
+  ) async {
+    final response = await _send(
+      'auth/customer/registration/status',
+      () => _client.get(
+        _uri('auth/customer/registration/status'),
+        headers: {
+          'Accept': 'application/json',
+          'X-Registration-Token': registrationToken,
+        },
+      ),
+      timeout: ApiConfig.standardTimeout,
+      idempotentRetry: true,
+      handleAuthExpiry: false,
+    );
+    final data = _decodeMap(response);
+    if (response.statusCode >= 400) {
+      throw _buildError(data, response.statusCode, fallback: 'Could not load registration status.');
+    }
+    return data;
+  }
+
+  Future<Map<String, dynamic>> resendPendingRegistrationOtp({
+    required String registrationToken,
+    required String channel,
+  }) async {
+    final response = await _send(
+      'auth/customer/registration/resend',
+      () => _client.post(
+        _uri('auth/customer/registration/resend'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'X-Registration-Token': registrationToken,
+        },
+        body: jsonEncode({'channel': channel}),
+      ),
+      timeout: ApiConfig.standardTimeout,
+      handleAuthExpiry: false,
+    );
+    final data = _decodeMap(response);
+    if (response.statusCode >= 400) {
+      throw _buildError(data, response.statusCode, fallback: 'Could not resend verification code.');
+    }
+    return data;
+  }
+
+  Future<Map<String, dynamic>> verifyPendingRegistrationOtp({
+    required String registrationToken,
+    required String channel,
+    required String challengeId,
+    required String code,
+  }) async {
+    final response = await _send(
+      'auth/customer/registration/verify',
+      () => _client.post(
+        _uri('auth/customer/registration/verify'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'X-Registration-Token': registrationToken,
+        },
+        body: jsonEncode({
+          'channel': channel,
+          'challenge_id': challengeId,
+          'code': code,
+        }),
+      ),
+      timeout: ApiConfig.standardTimeout,
+      handleAuthExpiry: false,
+    );
+    final data = _decodeMap(response);
+    if (response.statusCode >= 400) {
+      throw _buildError(data, response.statusCode, fallback: 'Verification failed.');
+    }
+    if (data['account_created'] == true &&
+        data['session'] != null &&
+        data['session'].toString().isNotEmpty) {
+      _applyAuthPayload(data);
+    }
+    return data;
+  }
+
+  Future<Map<String, dynamic>> changePendingRegistrationContact({
+    required String registrationToken,
+    required String channel,
+    String? email,
+    String? phone,
+  }) async {
+    final response = await _send(
+      'auth/customer/registration/change-contact',
+      () => _client.post(
+        _uri('auth/customer/registration/change-contact'),
+        headers: {
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'X-Registration-Token': registrationToken,
+        },
+        body: jsonEncode({
+          'channel': channel,
+          if (email != null) 'email': email,
+          if (phone != null) 'phone': phone,
+        }),
+      ),
+      timeout: ApiConfig.standardTimeout,
+      handleAuthExpiry: false,
+    );
+    final data = _decodeMap(response);
+    if (response.statusCode >= 400) {
+      throw _buildError(data, response.statusCode, fallback: 'Could not update contact details.');
+    }
     return data;
   }
 

@@ -939,12 +939,223 @@ def admin_issue_action_token(target_user_id: UUID):
 
 
 # ---------------------------------------------------------------------------
-# Customer self-registration
+# Customer self-registration (mandatory dual verification before account creation)
 # ---------------------------------------------------------------------------
+
+
+def _pending_reg_token() -> str:
+    return (
+        request.headers.get("X-Registration-Token", "").strip()
+        or str((request.get_json(silent=True) or {}).get("registration_token", "")).strip()
+        or str(request.args.get("registration_token", "")).strip()
+    )
+
+
+def _pending_provider_mode(channel: str) -> str:
+    mode_cfg = str(current_app.config.get("AUTH_VERIFICATION_MODE", "sandbox")).upper()
+    if mode_cfg == "TEST":
+        return "TEST"
+    ready = provider_readiness(current_app.config)
+    key = "email" if channel == "EMAIL" else "whatsapp"
+    return "LIVE" if ready[key]["configured"] else "SANDBOX"
+
+
+def _issue_pending_otp(
+    connection,
+    *,
+    token_hash: str,
+    channel: str,
+    destination: str,
+    recipient_name: str,
+) -> dict:
+    ttl = int(current_app.config.get("OTP_TTL_SECONDS", 300))
+    cooldown = int(current_app.config.get("OTP_RESEND_COOLDOWN_SECONDS", 60))
+    mode = _pending_provider_mode(channel)
+    otp = generate_otp_code(6)
+    purpose = "EMAIL_VERIFY" if channel == "EMAIL" else "PHONE_VERIFY"
+
+    # Temporary placeholder hash; updated immediately once registration_id is returned?
+    # Better: look up registration_id first so code_sha256 binds to registration_id.
+    reg_row = (
+        connection.execute(
+            text(
+                "SELECT registration_id FROM public.loomstack_pending_reg_get_by_token(:token_hash)"
+            ),
+            {"token_hash": token_hash},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if reg_row is None:
+        raise ValueError("Pending registration not found.")
+    reg_id = str(reg_row["registration_id"])
+    otp_hash = hash_otp_code(
+        reg_id,
+        channel,
+        destination,
+        otp,
+        purpose=purpose,
+        secret_key=_otp_hmac_secret(),
+    )
+    row = (
+        connection.execute(
+            text(
+                """
+                SELECT challenge_id, registration_id, destination, expires_at, resend_after
+                FROM public.loomstack_pending_reg_create_otp(
+                  :token_hash, :channel, :destination, :code_hash,
+                  :ttl, :cooldown, 5, :provider_mode
+                )
+                """
+            ),
+            {
+                "token_hash": token_hash,
+                "channel": channel,
+                "destination": destination,
+                "code_hash": otp_hash,
+                "ttl": ttl,
+                "cooldown": cooldown,
+                "provider_mode": mode,
+            },
+        )
+        .mappings()
+        .one()
+    )
+    if channel == "EMAIL":
+        rendered = render_email_template(
+            "email_verification_otp",
+            company_name=str(current_app.config.get("GMAIL_SENDER_NAME", "Meghaji & Co.")),
+            recipient_name=recipient_name,
+            otp_code=otp,
+            ttl_minutes=max(1, ttl // 60),
+            purpose_label="Email Verification",
+        )
+        delivery = dispatch_verification_message(
+            channel="EMAIL",
+            destination=destination,
+            subject=rendered["subject"],
+            body=rendered["text"],
+            html_body=rendered["html"],
+            idempotency_key=f"pending-otp:{row['challenge_id']}",
+            config=current_app.config,
+        )
+    else:
+        delivery = dispatch_verification_message(
+            channel="PHONE",
+            destination=destination,
+            subject="LoomStack verification code",
+            body=f"Your verification code expires in {max(1, ttl // 60)} minutes.",
+            idempotency_key=f"pending-otp:{row['challenge_id']}",
+            config=current_app.config,
+            otp_code=otp,
+        )
+
+    connection.execute(
+        text(
+            "SELECT public.loomstack_pending_reg_record_delivery(:cid, :status, :msg_id)"
+        ),
+        {
+            "cid": row["challenge_id"],
+            "status": delivery.get("status", "FAILED"),
+            "msg_id": delivery.get("external_reference"),
+        },
+    )
+    return {
+        "challenge_id": str(row["challenge_id"]),
+        "destination": row["destination"],
+        "expires_at": row["expires_at"].isoformat(),
+        "resend_after": row["resend_after"].isoformat(),
+        "delivery": delivery,
+    }
+
+
+def _finalize_pending_registration(connection, *, token_hash: str, ip_addr: str) -> dict:
+    user = (
+        connection.execute(
+            text("SELECT * FROM public.loomstack_pending_reg_finalize(:token_hash)"),
+            {"token_hash": token_hash},
+        )
+        .mappings()
+        .one()
+    )
+    raw_session = generate_opaque_token(32)
+    ttl = int(current_app.config.get("SESSION_TTL_SECONDS", 28800))
+    sess = (
+        connection.execute(
+            text(
+                """
+                SELECT session_id, expires_at
+                FROM public.loomstack_auth_create_session(
+                  :user_id, :token_hash, 'customer', :ttl, :ua, :ip
+                )
+                """
+            ),
+            {
+                "user_id": user["user_id"],
+                "token_hash": hash_token(raw_session),
+                "ttl": ttl,
+                "ua": request.headers.get("User-Agent", ""),
+                "ip": ip_prefix(ip_addr),
+            },
+        )
+        .mappings()
+        .one()
+    )
+    # Send welcome email best-effort (never roll back verified registration on mail failure).
+    try:
+        rendered = render_email_template(
+            "customer_welcome",
+            company_name=str(current_app.config.get("GMAIL_SENDER_NAME", "Meghaji & Co.")),
+            recipient_name=str(user["full_name"]),
+            customer_name=str(user["full_name"]),
+        )
+        dispatch_verification_message(
+            channel="EMAIL",
+            destination=str(user["email"]),
+            subject=rendered["subject"],
+            body=rendered["text"],
+            html_body=rendered["html"],
+            idempotency_key=f"welcome:{user['user_id']}",
+            config=current_app.config,
+        )
+    except Exception:
+        current_app.logger.warning("Welcome email dispatch skipped or failed.")
+
+    return {
+        "account_created": True,
+        "dual_verified": True,
+        "email_verified": True,
+        "phone_verified": True,
+        "registration_status": "COMPLETED",
+        "session": raw_session,
+        "session_id": str(sess["session_id"]),
+        "expires_at": sess["expires_at"].isoformat(),
+        "principal_type": "customer",
+        "onboarding_required": True,
+        "user": {
+            "user_id": str(user["user_id"]),
+            "email": user["email"],
+            "full_name": user["full_name"],
+            "phone": user["phone_e164"],
+            "email_verified": True,
+            "phone_verified": True,
+            "mfa_enabled": False,
+        },
+        "companies": [],
+        "message": (
+            "Email and WhatsApp verified! Your account has been created. "
+            "Continue with your staff-issued invitation code."
+        ),
+    }
 
 
 @auth_bp.post("/customer/register")
 def register_customer():
+    """Start a temporary 24-hour customer registration requiring BOTH email & WhatsApp OTPs.
+
+    Does NOT create app_user, customer records, memberships, roles, permissions, or sessions
+    until both OTPs are independently verified.
+    """
     payload = request.get_json(silent=True) or {}
     full_name = str(payload.get("full_name", "")).strip()
     password = str(payload.get("password", ""))
@@ -962,20 +1173,26 @@ def register_customer():
         if not email:
             raise ValueError("A valid email address is required.")
         phone = normalize_optional_phone(payload.get("phone"))
+        if not phone:
+            raise ValueError("A valid WhatsApp mobile number is required.")
         validate_password_strength(password)
     except ValueError as exc:
         return _error("VALIDATION_ERROR", str(exc), 400)
 
+    raw_reg_token = generate_opaque_token(32)
+    reg_token_hash = hash_token(raw_reg_token)
+    pending_ttl = int(current_app.config.get("PENDING_REGISTRATION_TTL_SECONDS", 86400))
+
     engine = _get_engine(current_app)
     try:
         with engine.begin() as connection:
-            user = (
+            reg = (
                 connection.execute(
                     text(
                         """
-                        SELECT user_id, email, full_name, phone_e164, status
-                        FROM public.loomstack_auth_register_customer(
-                          :full_name, :email, :phone, :pw_hash
+                        SELECT registration_id, email, phone_e164, full_name, expires_at
+                        FROM public.loomstack_pending_reg_create(
+                          :full_name, :email, :phone, :pw_hash, :token_hash, :ttl
                         )
                         """
                     ),
@@ -984,85 +1201,420 @@ def register_customer():
                         "email": email,
                         "phone": phone,
                         "pw_hash": hash_password(password),
+                        "token_hash": reg_token_hash,
+                        "ttl": pending_ttl,
                     },
                 )
                 .mappings()
                 .one()
             )
-            raw_session = generate_opaque_token(32)
-            ttl = int(current_app.config.get("SESSION_TTL_SECONDS", 28800))
-            sess = (
-                connection.execute(
-                    text(
-                        """
-                        SELECT session_id, expires_at
-                        FROM public.loomstack_auth_create_session(
-                          :user_id, :token_hash, 'customer', :ttl, :ua, :ip
-                        )
-                        """
-                    ),
-                    {
-                        "user_id": user["user_id"],
-                        "token_hash": hash_token(raw_session),
-                        "ttl": ttl,
-                        "ua": request.headers.get("User-Agent", ""),
-                        "ip": ip_prefix(ip_addr),
-                    },
-                )
-                .mappings()
-                .one()
+            email_otp = _issue_pending_otp(
+                connection,
+                token_hash=reg_token_hash,
+                channel="EMAIL",
+                destination=email,
+                recipient_name=full_name,
             )
-            email_otp_info = None
-            try:
-                email_otp_info = _issue_email_otp(
-                    connection,
-                    user_id=user["user_id"],
-                    email=email,
-                    recipient_name=full_name,
-                    purpose="EMAIL_VERIFY",
-                )
-            except DBAPIError:
-                email_otp_info = None
+            phone_otp = _issue_pending_otp(
+                connection,
+                token_hash=reg_token_hash,
+                channel="PHONE",
+                destination=phone,
+                recipient_name=full_name,
+            )
     except DBAPIError as exc:
         if "23505" in str(exc) or "already exists" in str(exc).lower():
             return _error("EMAIL_EXISTS", "An account with this email already exists.", 409)
-        return _error("REGISTRATION_FAILED", "Could not register account.", 400)
+        return _error("REGISTRATION_FAILED", "Could not start registration.", 400)
 
-    otp_delivery = email_otp_info["delivery"] if email_otp_info else {}
+    email_del = email_otp["delivery"]
+    phone_del = phone_otp["delivery"]
     return jsonify(
         {
-            "session": raw_session,
-            "session_id": str(sess["session_id"]),
-            "expires_at": sess["expires_at"].isoformat(),
-            "principal_type": "customer",
-            "onboarding_required": True,
-            "verification_challenge_id": (
-                email_otp_info["challenge_id"] if email_otp_info else None
-            ),
-            "verification_expires_at": email_otp_info["expires_at"] if email_otp_info else None,
-            "resend_after": email_otp_info["resend_after"] if email_otp_info else None,
-            "email_provider_mode": otp_delivery.get("mode", "SANDBOX"),
-            "email_delivery_status": otp_delivery.get("status", "NOT_CONFIGURED"),
-            "user": {
-                "user_id": str(user["user_id"]),
-                "email": user["email"],
-                "full_name": user["full_name"],
-                "phone": user["phone_e164"],
-                "email_verified": False,
-                "phone_verified": False,
-                "mfa_enabled": False,
-            },
-            "companies": [],
+            "registration_token": raw_reg_token,
+            "registration_id": str(reg["registration_id"]),
+            "registration_status": "PENDING_DUAL_VERIFICATION",
+            "account_created": False,
+            "dual_verified": False,
+            "email": reg["email"],
+            "phone": reg["phone_e164"],
+            "full_name": reg["full_name"],
+            "email_verified": False,
+            "phone_verified": False,
+            "session": None,
+            "expires_at": reg["expires_at"].isoformat(),
+            "verification_challenge_id": email_otp["challenge_id"],
+            "email_challenge_id": email_otp["challenge_id"],
+            "email_resend_after": email_otp["resend_after"],
+            "resend_after": email_otp["resend_after"],
+            "email_provider_mode": email_del.get("mode", "SANDBOX"),
+            "email_delivery_status": email_del.get("status", "FAILED"),
+            "phone_challenge_id": phone_otp["challenge_id"],
+            "phone_resend_after": phone_otp["resend_after"],
+            "phone_provider_mode": phone_del.get("mode", "SANDBOX"),
+            "phone_delivery_status": phone_del.get("status", "FAILED"),
             "message": (
-                "Account created. Enter the 6-digit verification code sent to your email."
-                if otp_delivery.get("status") == "SENT"
-                else (
-                    "Account created. Verify your email and mobile number, then claim your "
-                    "staff-issued invitation code."
-                )
+                "Registration started. Verify BOTH your email and WhatsApp codes "
+                "within 24 hours to create your account."
             ),
         }
-    ), 201
+    ), 202
+
+
+@auth_bp.get("/customer/registration/status")
+def pending_registration_status():
+    raw_token = _pending_reg_token()
+    if len(raw_token) < 20:
+        return _error("VALIDATION_ERROR", "A valid registration_token is required.", 400)
+    engine = _get_engine(current_app)
+    with engine.begin() as connection:
+        row = (
+            connection.execute(
+                text(
+                    "SELECT * FROM public.loomstack_pending_reg_get_by_token(:token_hash)"
+                ),
+                {"token_hash": hash_token(raw_token)},
+            )
+            .mappings()
+            .one_or_none()
+        )
+    if row is None:
+        return _error("NOT_FOUND", "Pending registration not found.", 404)
+    ev = row["email_verified_at"] is not None
+    pv = row["phone_verified_at"] is not None
+    return jsonify(
+        {
+            "registration_id": str(row["registration_id"]),
+            "registration_status": row["status"],
+            "account_created": row["status"] == "COMPLETED",
+            "full_name": row["full_name"],
+            "email": row["email"],
+            "phone": row["phone_e164"],
+            "email_verified": ev,
+            "phone_verified": pv,
+            "dual_verified": ev and pv,
+            "expires_at": row["expires_at"].isoformat(),
+            "providers": provider_readiness(current_app.config),
+        }
+    ), 200
+
+
+@auth_bp.post("/customer/registration/resend")
+def pending_registration_resend():
+    payload = request.get_json(silent=True) or {}
+    raw_token = _pending_reg_token()
+    channel = str(payload.get("channel", "")).upper().strip()
+    if len(raw_token) < 20 or channel not in {"EMAIL", "PHONE"}:
+        return _error(
+            "VALIDATION_ERROR",
+            "registration_token and channel (EMAIL/PHONE) required.",
+            400,
+        )
+    window = int(current_app.config.get("AUTH_RATE_LIMIT_WINDOW_SECONDS", 300))
+    limit = int(current_app.config.get("AUTH_RATE_LIMIT_SENSITIVE", 10))
+    if not _rate_limit("pending-otp", f"{_client_ip()}:{channel}", limit, window):
+        return _error("RATE_LIMITED", "Too many OTP resend requests. Try again later.", 429)
+
+    token_hash = hash_token(raw_token)
+    engine = _get_engine(current_app)
+    try:
+        with engine.begin() as connection:
+            reg = (
+                connection.execute(
+                    text("SELECT * FROM public.loomstack_pending_reg_get_by_token(:token_hash)"),
+                    {"token_hash": token_hash},
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if reg is None:
+                return _error("NOT_FOUND", "Pending registration not found.", 404)
+            if reg["status"] != "PENDING":
+                return _error(
+                    "REGISTRATION_INACTIVE",
+                    "Pending registration expired or completed.",
+                    409,
+                )
+            dest = str(reg["email"] if channel == "EMAIL" else reg["phone_e164"])
+            issued = _issue_pending_otp(
+                connection,
+                token_hash=token_hash,
+                channel=channel,
+                destination=dest,
+                recipient_name=str(reg["full_name"]),
+            )
+    except DBAPIError as exc:
+        if "cooldown" in str(exc).lower():
+            return _error(
+                "COOLDOWN_ACTIVE",
+                "Please wait before requesting another verification code.",
+                429,
+            )
+        return _error("CHALLENGE_FAILED", "Unable to resend verification code.", 400)
+
+    del_info = issued["delivery"]
+    http_status = 502 if del_info.get("status") == "FAILED" else 200
+    return jsonify(
+        {
+            "challenge_id": issued["challenge_id"],
+            "channel": channel,
+            "destination": issued["destination"],
+            "expires_at": issued["expires_at"],
+            "resend_after": issued["resend_after"],
+            "provider_mode": del_info.get("mode", "SANDBOX"),
+            "delivery_status": del_info.get("status", "FAILED"),
+            "message": del_info.get("message", "Verification code processed."),
+            **({"error_code": del_info["error_code"]} if del_info.get("error_code") else {}),
+        }
+    ), http_status
+
+
+@auth_bp.post("/customer/registration/verify")
+def pending_registration_verify():
+    payload = request.get_json(silent=True) or {}
+    raw_token = _pending_reg_token()
+    channel = str(payload.get("channel", "")).upper().strip()
+    challenge_id_raw = str(payload.get("challenge_id", "")).strip()
+    code = str(payload.get("code", "")).strip()
+    if len(raw_token) < 20 or channel not in {"EMAIL", "PHONE"} or not code:
+        return _error(
+            "VALIDATION_ERROR",
+            "registration_token, channel, and code are required.",
+            400,
+        )
+    try:
+        challenge_id = UUID(challenge_id_raw)
+    except ValueError:
+        return _error("VALIDATION_ERROR", "Valid challenge_id is required.", 400)
+
+    window = int(current_app.config.get("AUTH_RATE_LIMIT_WINDOW_SECONDS", 300))
+    limit = int(current_app.config.get("AUTH_RATE_LIMIT_SENSITIVE", 10)) * 2
+    if not _rate_limit("pending-verify", f"{_client_ip()}:{channel}", limit, window):
+        return _error("RATE_LIMITED", "Too many verification attempts. Try again later.", 429)
+
+    token_hash = hash_token(raw_token)
+    purpose = "EMAIL_VERIFY" if channel == "EMAIL" else "PHONE_VERIFY"
+    engine = _get_engine(current_app)
+    with engine.begin() as connection:
+        reg = (
+            connection.execute(
+                text("SELECT * FROM public.loomstack_pending_reg_get_by_token(:token_hash)"),
+                {"token_hash": token_hash},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if reg is None:
+            return _error("NOT_FOUND", "Pending registration not found.", 404)
+        dest = str(reg["email"] if channel == "EMAIL" else reg["phone_e164"])
+        code_hash = hash_otp_code(
+            str(reg["registration_id"]),
+            channel,
+            dest,
+            code,
+            purpose=purpose,
+            secret_key=_otp_hmac_secret(),
+        )
+        res = (
+            connection.execute(
+                text(
+                    """
+                    SELECT * FROM public.loomstack_pending_reg_verify_otp(
+                      :token_hash, :challenge_id, :channel, :code_hash
+                    )
+                    """
+                ),
+                {
+                    "token_hash": token_hash,
+                    "challenge_id": challenge_id,
+                    "channel": channel,
+                    "code_hash": code_hash,
+                },
+            )
+            .mappings()
+            .one()
+        )
+        if not res["verified"]:
+            status_code = 429 if res["reason"] == "TOO_MANY_ATTEMPTS" else 400
+            return jsonify(
+                error={
+                    "code": f"VERIFICATION_{res['reason']}",
+                    "message": (
+                        f"Verification failed ({res['reason'].lower().replace('_', ' ')})."
+                    ),
+                },
+                attempts_remaining=int(res["attempts_remaining"]),
+                email_verified=bool(res["email_verified"]),
+                phone_verified=bool(res["phone_verified"]),
+                account_created=False,
+            ), status_code
+
+        if res["both_verified"]:
+            try:
+                finalized = _finalize_pending_registration(
+                    connection, token_hash=token_hash, ip_addr=_client_ip()
+                )
+            except DBAPIError as exc:
+                if "23505" in str(exc) or "already exists" in str(exc).lower():
+                    return _error("EMAIL_EXISTS", "An account with this email already exists.", 409)
+                return _error("FINALIZATION_FAILED", "Could not finalize account creation.", 400)
+            return jsonify(finalized), 201
+
+    return jsonify(
+        {
+            "verified": True,
+            "channel": channel,
+            "email_verified": bool(res["email_verified"]),
+            "phone_verified": bool(res["phone_verified"]),
+            "dual_verified": False,
+            "account_created": False,
+            "session": None,
+            "message": (
+                "Email verified. Now verify your WhatsApp mobile number to create your account."
+                if channel == "EMAIL"
+                else "WhatsApp verified. Now verify your email address to create your account."
+            ),
+        }
+    ), 200
+
+
+@auth_bp.post("/customer/registration/change-contact")
+def pending_registration_change_contact():
+    payload = request.get_json(silent=True) or {}
+    raw_token = _pending_reg_token()
+    channel = str(payload.get("channel", "")).upper().strip()
+    if len(raw_token) < 20 or channel not in {"EMAIL", "PHONE"}:
+        return _error("VALIDATION_ERROR", "registration_token and channel required.", 400)
+    try:
+        if channel == "EMAIL":
+            new_dest = normalize_optional_email(payload.get("email"))
+            if not new_dest:
+                raise ValueError("A valid email address is required.")
+        else:
+            new_dest = normalize_optional_phone(payload.get("phone"))
+            if not new_dest:
+                raise ValueError("A valid WhatsApp mobile number is required.")
+    except ValueError as exc:
+        return _error("VALIDATION_ERROR", str(exc), 400)
+
+    token_hash = hash_token(raw_token)
+    engine = _get_engine(current_app)
+    try:
+        with engine.begin() as connection:
+            updated = (
+                connection.execute(
+                    text(
+                        """
+                        SELECT * FROM public.loomstack_pending_reg_change_contact(
+                          :token_hash, :channel, :new_dest
+                        )
+                        """
+                    ),
+                    {"token_hash": token_hash, "channel": channel, "new_dest": new_dest},
+                )
+                .mappings()
+                .one()
+            )
+            reg_info = (
+                connection.execute(
+                    text(
+                        "SELECT full_name "
+                        "FROM public.loomstack_pending_reg_get_by_token(:token_hash)"
+                    ),
+                    {"token_hash": token_hash},
+                )
+                .mappings()
+                .one()
+            )
+            issued = _issue_pending_otp(
+                connection,
+                token_hash=token_hash,
+                channel=channel,
+                destination=new_dest,
+                recipient_name=str(reg_info["full_name"]),
+            )
+    except DBAPIError as exc:
+        if "23505" in str(exc) or "already exists" in str(exc).lower():
+            return _error("EMAIL_EXISTS", "An account with this email already exists.", 409)
+        if "cooldown" in str(exc).lower():
+            return _error("COOLDOWN_ACTIVE", "Please wait before requesting a new code.", 429)
+        return _error("UPDATE_FAILED", "Could not update contact details.", 400)
+
+    del_info = issued["delivery"]
+    return jsonify(
+        {
+            "updated": True,
+            "channel": channel,
+            "email": updated["email"],
+            "phone": updated["phone_e164"],
+            "email_verified": bool(updated["email_verified"]),
+            "phone_verified": bool(updated["phone_verified"]),
+            "challenge_id": issued["challenge_id"],
+            "resend_after": issued["resend_after"],
+            "provider_mode": del_info.get("mode", "SANDBOX"),
+            "delivery_status": del_info.get("status", "FAILED"),
+            "message": (
+                f"{'Email' if channel == 'EMAIL' else 'WhatsApp number'} updated. "
+                "Previous verification was cleared and a new code was issued."
+            ),
+        }
+    ), 200
+
+
+@auth_bp.post("/customer/registration/complete")
+def pending_registration_complete():
+    """Explicit finalization endpoint — strictly enforces BOTH email & WhatsApp verified."""
+    raw_token = _pending_reg_token()
+    if len(raw_token) < 20:
+        return _error("VALIDATION_ERROR", "registration_token is required.", 400)
+    token_hash = hash_token(raw_token)
+    engine = _get_engine(current_app)
+    try:
+        with engine.begin() as connection:
+            finalized = _finalize_pending_registration(
+                connection, token_hash=token_hash, ip_addr=_client_ip()
+            )
+    except DBAPIError as exc:
+        msg = str(exc).lower()
+        if "must be verified" in msg:
+            return _error(
+                "DUAL_VERIFICATION_REQUIRED",
+                "Both email and WhatsApp mobile number must be verified before account creation.",
+                409,
+            )
+        if "23505" in msg or "already" in msg:
+            return _error("ACCOUNT_EXISTS", "Registration already completed or email exists.", 409)
+        return _error("FINALIZATION_FAILED", "Pending registration expired or not found.", 400)
+    return jsonify(finalized), 201
+
+
+@auth_bp.post("/admin/cleanup-pending-registrations")
+@require_internal_company
+def admin_cleanup_pending_registrations():
+    """Owner-authorized cleanup of expired and superseded pending registrations."""
+    context = get_security_context()
+    connection = get_db_connection()
+    is_owner = bool(
+        connection.execute(
+            text("SELECT public.loomstack_auth_is_owner(:user_id, :company_id)"),
+            {"user_id": context.user_id, "company_id": context.company_id},
+        ).scalar_one()
+    )
+    if not is_owner:
+        return _error("FORBIDDEN", "Only an authorized business owner may run cleanup.", 403)
+    row = (
+        connection.execute(
+            text("SELECT * FROM public.loomstack_cleanup_expired_pending_registrations(24)")
+        )
+        .mappings()
+        .one()
+    )
+    return jsonify(
+        {
+            "expired_count": int(row["expired_count"]),
+            "deleted_count": int(row["deleted_count"]),
+        }
+    ), 200
 
 
 # ---------------------------------------------------------------------------

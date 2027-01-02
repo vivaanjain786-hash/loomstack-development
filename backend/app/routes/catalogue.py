@@ -465,29 +465,15 @@ def public_catalogue_image(slug, image_id):
             return jsonify(error={"code": "NOT_FOUND", "message": "Catalogue image not found"}), 404
         from flask import current_app
 
-        try:
-            import boto3
-        except ImportError:
-            transaction.rollback()
-            return jsonify(
-                error={
-                    "code": "STORAGE_UNAVAILABLE",
-                    "message": "Object storage SDK is not installed",
-                }
-            ), 503
+        from app.domain.object_storage import build_r2_client
+
         bucket = current_app.config.get("OBJECT_STORAGE_BUCKET")
-        if not bucket:
+        store = build_r2_client(current_app.config)
+        if not bucket or store is None:
             transaction.rollback()
             return jsonify(
                 error={"code": "STORAGE_UNAVAILABLE", "message": "Object storage is not configured"}
             ), 503
-        store = boto3.client(
-            "s3",
-            endpoint_url=current_app.config.get("OBJECT_STORAGE_ENDPOINT") or None,
-            region_name=current_app.config.get("OBJECT_STORAGE_REGION", "auto"),
-            aws_access_key_id=current_app.config.get("OBJECT_STORAGE_ACCESS_KEY") or None,
-            aws_secret_access_key=current_app.config.get("OBJECT_STORAGE_SECRET_KEY") or None,
-        )
         url = store.generate_presigned_url(
             "get_object",
             Params={"Bucket": bucket, "Key": image["storage_key"]},
