@@ -772,6 +772,21 @@
       "description": "Isolated 24h pending customer registrations requiring dual email+WhatsApp OTP verification before atomic app_user creation, plus idempotent WhatsApp webhook event store",
       "replaces_functions": [],
       "creates_triggers": []
+    },
+    {
+      "migration_id": "20270104_self_service_customer_profile",
+      "path": "docs/database/20270104_self_service_customer_profile.sql",
+      "sha256": "00750a7d025e99bb6be004630a25f89b55c3509fd7952befa5fdebc17db8aff6",
+      "depends_on": [
+        "20270103_pending_registration_and_whatsapp_webhooks"
+      ],
+      "category": "security-auth-self-service",
+      "mode": "apply",
+      "description": "Automatic isolated self-service customer portal profile & enquiries after dual verification (no mandatory invitation), plus explicit admin-only account linking",
+      "replaces_functions": [
+        "loomstack_pending_reg_finalize"
+      ],
+      "creates_triggers": []
     }
   ]
 }

@@ -1283,7 +1283,8 @@ def _finalize_pending_registration(connection, *, token_hash: str, ip_addr: str)
         "session_id": str(sess["session_id"]),
         "expires_at": sess["expires_at"].isoformat(),
         "principal_type": "customer",
-        "onboarding_required": True,
+        "onboarding_required": False,
+        "account_tier": "SELF_SERVICE",
         "user": {
             "user_id": str(user["user_id"]),
             "email": user["email"],
@@ -1292,11 +1293,11 @@ def _finalize_pending_registration(connection, *, token_hash: str, ip_addr: str)
             "email_verified": True,
             "phone_verified": True,
             "mfa_enabled": False,
+            "account_tier": "SELF_SERVICE",
         },
         "companies": [],
         "message": (
-            "Email and WhatsApp verified! Your account has been created. "
-            "Continue with your staff-issued invitation code."
+            "Email and WhatsApp verified! Welcome to your LoomStack customer showroom."
         ),
     }
 
@@ -2079,7 +2080,12 @@ def mfa_enroll():
     connection = get_db_connection()
     master = _mfa_master_secret()
     if not master:
-        return _error("SERVICE_UNAVAILABLE", "MFA encryption key is not configured.", 503)
+        return _error(
+            "MFA_NOT_CONFIGURED",
+            "Authenticator MFA is not configured on this server yet. "
+            "You can continue using the showroom.",
+            503,
+        )
 
     state = (
         connection.execute(
@@ -2541,3 +2547,324 @@ def portal_onboarding_confirm_mfa():
             "mfa_method": detail,
         }
     )
+
+
+# ---------------------------------------------------------------------------
+# Self-service verified customer portal (no mandatory invitation required)
+# ---------------------------------------------------------------------------
+
+
+@auth_bp.get("/portal/profile")
+@require_authenticated_session
+def self_service_portal_profile():
+    """Return the verified customer's isolated self-service profile (never financial data)."""
+    context = get_security_context()
+    connection = get_db_connection()
+    row = (
+        connection.execute(
+            text("SELECT * FROM public.loomstack_auth_get_or_init_portal_profile(:user_id)"),
+            {"user_id": context.user_id},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if row is None:
+        state = (
+            connection.execute(
+                text("SELECT * FROM public.loomstack_auth_get_user_state(:user_id)"),
+                {"user_id": context.user_id},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if state is None:
+            return _error("NOT_FOUND", "User not found.", 404)
+        return jsonify(
+            {
+                "user_id": str(state["user_id"]),
+                "full_name": state["full_name"],
+                "email": state["email"],
+                "phone": state["phone_e164"],
+                "email_verified": state["email_verified_at"] is not None,
+                "phone_verified": state["phone_verified_at"] is not None,
+                "mfa_enabled": bool(state["mfa_enabled"]),
+                "account_tier": "UNVERIFIED",
+                "is_linked_business_account": False,
+                "linked_company_id": None,
+                "linked_customer_account_id": None,
+            }
+        ), 200
+    return jsonify(
+        {
+            "profile_id": str(row["profile_id"]),
+            "user_id": str(row["user_id"]),
+            "full_name": row["full_name"],
+            "email": row["email"],
+            "phone": row["phone_e164"],
+            "email_verified": row["email_verified_at"] is not None,
+            "phone_verified": row["phone_verified_at"] is not None,
+            "account_tier": row["account_tier"],
+            "onboarding_status": row["onboarding_status"],
+            "is_linked_business_account": row["linked_customer_account_id"] is not None,
+            "linked_company_id": (
+                str(row["linked_company_id"]) if row["linked_company_id"] else None
+            ),
+            "linked_customer_account_id": (
+                str(row["linked_customer_account_id"])
+                if row["linked_customer_account_id"]
+                else None
+            ),
+            "linked_at": row["linked_at"].isoformat() if row["linked_at"] else None,
+        }
+    ), 200
+
+
+@auth_bp.get("/portal/catalogue")
+@require_authenticated_session
+def self_service_portal_catalogue():
+    """Return published public-safe fabric catalogue items for verified self-service customers.
+
+    Excludes costs, margins, internal notes, and all financial records.
+    """
+    connection = get_db_connection()
+    connection.execute(text("SELECT set_config('loomstack.public_catalogue_read', 'true', true)"))
+    slugs = connection.execute(
+        text(
+            """
+            SELECT company_id, slug, business_name, display_prices, display_availability
+            FROM public.catalogue_settings
+            ORDER BY business_name
+            """
+        )
+    ).mappings().all()
+
+    items: list[dict] = []
+    for settings in slugs:
+        connection.execute(
+            text("SELECT set_config('loomstack.company_id', :cid, true)"),
+            {"cid": str(settings["company_id"])},
+        )
+        products = connection.execute(
+            text(
+                """
+                SELECT catalogue_product_id, design_id, shade_id, description,
+                       specifications, search_tags, featured, display_price,
+                       display_stock, wholesale_price, published_snapshot, published_at
+                FROM public.catalogue_product
+                WHERE company_id = :company_id
+                  AND status = 'PUBLISHED'
+                ORDER BY featured DESC, published_at DESC NULLS LAST
+                LIMIT 100
+                """
+            ),
+            {"company_id": settings["company_id"]},
+        ).mappings()
+        for product in products:
+            snapshot = product["published_snapshot"] or {}
+            if not isinstance(snapshot, dict):
+                snapshot = {}
+            specs = product["specifications"] or {}
+            safe_specs = (
+                {
+                    k: v
+                    for k, v in specs.items()
+                    if str(k).strip().lower()
+                    not in {
+                        "cost",
+                        "cost_price",
+                        "purchase_rate",
+                        "margin",
+                        "profit",
+                        "internal_notes",
+                    }
+                }
+                if isinstance(specs, dict)
+                else {}
+            )
+            items.append(
+                {
+                    "catalogue_product_id": str(product["catalogue_product_id"]),
+                    "company_slug": settings["slug"],
+                    "company_name": settings["business_name"],
+                    "design_id": str(product["design_id"]),
+                    "shade_id": str(product["shade_id"]) if product["shade_id"] else None,
+                    "design_number": snapshot.get("design_number") or snapshot.get("title") or "",
+                    "mill_name": snapshot.get("mill_name") or settings["business_name"],
+                    "quality_name": snapshot.get("quality_name") or product["description"] or "",
+                    "description": product["description"],
+                    "featured": bool(product["featured"]),
+                    "specifications": safe_specs,
+                    "snapshot": snapshot,
+                    "price": (
+                        str(product["wholesale_price"])
+                        if settings["display_prices"] and product["display_price"]
+                        else None
+                    ),
+                }
+            )
+    return jsonify(items), 200
+
+
+@auth_bp.get("/portal/enquiries")
+@require_authenticated_session
+def self_service_list_enquiries():
+    """Return ONLY the authenticated customer's own self-service enquiries."""
+    context = get_security_context()
+    connection = get_db_connection()
+    rows = connection.execute(
+        text("SELECT * FROM public.loomstack_portal_list_self_enquiries(:user_id)"),
+        {"user_id": context.user_id},
+    ).mappings()
+    return jsonify(
+        [
+            {
+                "enquiry_id": str(r["enquiry_id"]),
+                "company_slug": r["company_slug"],
+                "design_id": r["design_id"],
+                "design_number": r["design_number"],
+                "mill_name": r["mill_name"],
+                "quantity": str(r["quantity"]),
+                "unit": r["unit"],
+                "notes": r["notes"],
+                "status": r["status"],
+                "source_reference": r["design_number"] or r["design_id"],
+                "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+            }
+            for r in rows
+        ]
+    ), 200
+
+
+@auth_bp.post("/portal/enquiries")
+@require_authenticated_session
+def self_service_submit_enquiry():
+    """Submit a fabric enquiry directly without requiring an invitation or business link."""
+    payload = request.get_json(silent=True) or {}
+    design_id = str(payload.get("design_id", "")).strip()
+    unit = str(payload.get("unit", "METRE")).upper().strip()
+    try:
+        quantity = float(payload.get("quantity", 0))
+    except (TypeError, ValueError):
+        return _error("VALIDATION_ERROR", "A valid numeric quantity is required.", 400)
+    if not design_id or quantity <= 0 or unit not in {"METRE", "TAKA", "ROLL"}:
+        return _error(
+            "VALIDATION_ERROR",
+            "design_id, positive quantity, and unit (METRE/TAKA/ROLL) are required.",
+            400,
+        )
+
+    context = get_security_context()
+    connection = get_db_connection()
+    try:
+        row = (
+            connection.execute(
+                text(
+                    """
+                    SELECT * FROM public.loomstack_portal_submit_self_enquiry(
+                      :user_id, :slug, :design_id, :design_number, :mill_name,
+                      :quantity, :unit, :notes
+                    )
+                    """
+                ),
+                {
+                    "user_id": context.user_id,
+                    "slug": str(payload.get("company_slug", "")).strip() or None,
+                    "design_id": design_id,
+                    "design_number": str(payload.get("design_number", "")).strip() or None,
+                    "mill_name": str(payload.get("mill_name", "")).strip() or None,
+                    "quantity": quantity,
+                    "unit": unit,
+                    "notes": str(payload.get("notes", "")).strip() or None,
+                },
+            )
+            .mappings()
+            .one()
+        )
+    except DBAPIError as exc:
+        return _db_error_response(
+            exc,
+            default_code="ENQUIRY_FAILED",
+            default_message="Verify both email and WhatsApp before submitting enquiries.",
+        )
+
+    return jsonify(
+        {
+            "enquiry_id": str(row["enquiry_id"]),
+            "status": row["status"],
+            "created_at": row["created_at"].isoformat(),
+        }
+    ), 201
+
+
+@auth_bp.post("/admin/link-customer-account")
+@require_internal_company(permission=("customers", "write"))
+def admin_link_customer_account():
+    """Explicit staff-only linking of a verified portal user to an existing customer account.
+
+    NEVER auto-links based on name, email, phone, PAN, or GSTIN. Enforces active
+    company scope and records an immutable audit event.
+    """
+    payload = request.get_json(silent=True) or {}
+    try:
+        target_user_id = UUID(str(payload.get("user_id", "")).strip())
+        customer_account_id = UUID(str(payload.get("customer_account_id", "")).strip())
+    except ValueError:
+        return _error(
+            "VALIDATION_ERROR",
+            "Valid user_id and customer_account_id UUIDs are required.",
+            400,
+        )
+
+    context = get_security_context()
+    connection = get_db_connection()
+    try:
+        row = (
+            connection.execute(
+                text(
+                    """
+                    SELECT * FROM public.loomstack_admin_link_customer_profile(
+                      :admin_id, :company_id, :target_user_id, :customer_account_id
+                    )
+                    """
+                ),
+                {
+                    "admin_id": context.user_id,
+                    "company_id": context.company_id,
+                    "target_user_id": target_user_id,
+                    "customer_account_id": customer_account_id,
+                },
+            )
+            .mappings()
+            .one()
+        )
+    except DBAPIError as exc:
+        orig = getattr(exc, "orig", None)
+        sqlstate = str(getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None) or "")
+        if sqlstate == "42501":
+            return _error(
+                "FORBIDDEN",
+                "Customer account does not belong to the active company.",
+                403,
+            )
+        if sqlstate == "P0002":
+            return _error("NOT_FOUND", "Target user not found.", 404)
+        if sqlstate == "P0001":
+            return _error(
+                "VERIFICATION_REQUIRED",
+                "Target user must be active with verified email and WhatsApp before linking.",
+                409,
+            )
+        return _db_error_response(
+            exc,
+            default_code="LINK_FAILED",
+            default_message="Could not link customer account.",
+        )
+
+    return jsonify(
+        {
+            "membership_id": str(row["membership_id"]),
+            "profile_id": str(row["profile_id"]),
+            "account_tier": row["account_tier"],
+            "linked_at": row["linked_at"].isoformat(),
+        }
+    ), 200

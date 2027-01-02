@@ -398,6 +398,65 @@ class LoomStackApi {
     return data;
   }
 
+  Future<Map<String, dynamic>> getPortalProfile() async {
+    final response = await _send(
+      'auth/portal/profile',
+      () => _client.get(_uri('auth/portal/profile'), headers: _sessionOnlyHeaders),
+      timeout: ApiConfig.standardTimeout,
+      idempotentRetry: true,
+    );
+    final data = _decodeMap(response);
+    if (response.statusCode >= 400) {
+      throw _buildError(data, response.statusCode, fallback: 'Could not load profile.');
+    }
+    return data;
+  }
+
+  Future<List<dynamic>> getSelfServiceCatalogue() async {
+    final response = await _send(
+      'auth/portal/catalogue',
+      () => _client.get(_uri('auth/portal/catalogue'), headers: _sessionOnlyHeaders),
+      timeout: ApiConfig.standardTimeout,
+      idempotentRetry: true,
+    );
+    if (response.statusCode >= 400) {
+      throw _buildError(_decodeMap(response), response.statusCode, fallback: 'Could not load catalogue.');
+    }
+    final decoded = jsonDecode(response.body);
+    return decoded is List ? decoded : <dynamic>[];
+  }
+
+  Future<List<dynamic>> getSelfServiceEnquiries() async {
+    final response = await _send(
+      'auth/portal/enquiries',
+      () => _client.get(_uri('auth/portal/enquiries'), headers: _sessionOnlyHeaders),
+      timeout: ApiConfig.standardTimeout,
+      idempotentRetry: true,
+    );
+    if (response.statusCode >= 400) {
+      throw _buildError(_decodeMap(response), response.statusCode, fallback: 'Could not load enquiries.');
+    }
+    final decoded = jsonDecode(response.body);
+    return decoded is List ? decoded : <dynamic>[];
+  }
+
+  Future<Map<String, dynamic>> submitSelfServiceEnquiry(Map<String, dynamic> body) async {
+    final response = await _send(
+      'auth/portal/enquiries',
+      () => _client.post(
+        _uri('auth/portal/enquiries'),
+        headers: {..._sessionOnlyHeaders, 'Content-Type': 'application/json'},
+        body: jsonEncode(body),
+      ),
+      timeout: ApiConfig.standardTimeout,
+    );
+    final data = _decodeMap(response);
+    if (response.statusCode >= 400) {
+      throw _buildError(data, response.statusCode, fallback: 'Could not submit enquiry.');
+    }
+    return data;
+  }
+
   Future<Map<String, dynamic>> changePendingRegistrationContact({
     required String registrationToken,
     required String channel,

@@ -5,11 +5,12 @@ import 'package:flutter/services.dart';
 
 import 'api_client.dart';
 import 'auth_screens.dart';
+import 'customer_experience.dart';
 import 'session_storage.dart';
 
 /// Separate customer self-registration screen.
-/// Issues a pre-membership customer session so the customer can verify
-/// email & mobile ownership before claiming a staff-issued invitation.
+/// Requires dual Email + WhatsApp OTP verification before establishing
+/// a verified customer portal identity with direct showroom access.
 class CustomerRegisterPage extends StatefulWidget {
   const CustomerRegisterPage({required this.api, super.key});
 
@@ -112,7 +113,7 @@ class _CustomerRegisterPageState extends State<CustomerRegisterPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      'Create your customer login, verify your email & mobile, then enter your staff invitation code.',
+                      'Create your customer login and verify both your email and WhatsApp number to enter the fabric showroom directly.',
                       style: Theme.of(context)
                           .textTheme
                           .bodyMedium
@@ -409,10 +410,7 @@ class _CustomerDualVerificationPageState
       if (res['account_created'] == true) {
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(
-            builder: (_) => CustomerPortalOnboardingPage(
-              api: widget.api,
-              initialNotice: res['message']?.toString(),
-            ),
+            builder: (_) => CustomerShellPage(api: widget.api),
           ),
         );
       }
@@ -669,9 +667,9 @@ class _CustomerDualVerificationPageState
   }
 }
 
-/// Authenticated pre-membership & post-claim customer onboarding screen.
-/// Guides customer through: 1) Email verification, 2) Mobile verification,
-/// 3) Staff invitation claim, 4) TOTP MFA setup & confirmation.
+/// Customer verification & optional MFA screen.
+/// No staff-issued invitation is required to browse published catalogues
+/// or submit fabric enquiries.
 class CustomerPortalOnboardingPage extends StatefulWidget {
   const CustomerPortalOnboardingPage({
     required this.api,
@@ -701,7 +699,6 @@ class _CustomerPortalOnboardingPageState
 
   SessionStorage get _storage => widget.storage ?? _sharedOnboardingState;
 
-  final _token = TextEditingController();
   final _email = TextEditingController();
   final _phone = TextEditingController();
   final _emailOtp = TextEditingController();
@@ -719,7 +716,6 @@ class _CustomerPortalOnboardingPageState
   String? _emailChallengeId;
   String? _phoneChallengeId;
   String? _mfaSecret;
-  String? _claimedAccountId;
   String? _emailSender;
   int _emailCooldownSec = 0;
   int _phoneCooldownSec = 0;
@@ -734,9 +730,6 @@ class _CustomerPortalOnboardingPageState
   void initState() {
     super.initState();
     _notice = widget.initialNotice;
-    if (widget.initialClaimToken != null) {
-      _token.text = widget.initialClaimToken!;
-    }
     if (widget.initialEmailChallengeId != null &&
         widget.initialEmailChallengeId!.isNotEmpty) {
       _emailChallengeId = widget.initialEmailChallengeId;
@@ -754,7 +747,6 @@ class _CustomerPortalOnboardingPageState
   void dispose() {
     _cooldownTimer?.cancel();
     _phoneCooldownTimer?.cancel();
-    _token.dispose();
     _email.dispose();
     _phone.dispose();
     _emailOtp.dispose();
@@ -873,10 +865,6 @@ class _CustomerPortalOnboardingPageState
         _emailSender = (providers['email'] as Map?)?['sender_email']?.toString();
         _smsLive = (providers['whatsapp'] as Map?)?['configured'] == true ||
             (providers['sms'] as Map?)?['configured'] == true;
-        if (widget.api.workspaces.isNotEmpty) {
-          _claimedAccountId =
-              widget.api.workspaces.first['customer_account_id']?.toString();
-        }
       });
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -972,37 +960,6 @@ class _CustomerPortalOnboardingPageState
     }
   }
 
-  Future<void> _claimInvitation() async {
-    if (_token.text.trim().length < 20) {
-      setState(() => _error = 'Enter your full staff-issued invitation code.');
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = null;
-      _notice = null;
-    });
-    try {
-      final res = await widget.api.claimInvitation(
-        claimToken: _token.text.trim(),
-        email: _email.text.trim().toLowerCase(),
-        phone: _phone.text.trim(),
-      );
-      await widget.api.fetchWorkspaces();
-      if (!mounted) return;
-      setState(() {
-        _claimedAccountId = res['customer_account_id']?.toString();
-        _notice = res['onboarding_complete'] == true
-            ? 'Invitation claimed. Portal access enabled!'
-            : 'Invitation claimed! Complete authenticator MFA setup below to unlock your portal.';
-      });
-    } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
   Future<void> _startMfa() async {
     setState(() {
       _busy = true;
@@ -1034,7 +991,7 @@ class _CustomerPortalOnboardingPageState
     try {
       final res = await widget.api.confirmMfa(
         code: _mfaCode.text.trim(),
-        customerAccountId: _claimedAccountId,
+        customerAccountId: widget.api.customerAccountId,
       );
       await widget.api.fetchWorkspaces();
       if (!mounted) return;
@@ -1073,7 +1030,7 @@ class _CustomerPortalOnboardingPageState
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    'Sign in or create a customer account before claiming an invitation.',
+                    'Sign in or create a customer account to access the fabric showroom.',
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 16),
@@ -1091,7 +1048,7 @@ class _CustomerPortalOnboardingPageState
       );
     }
 
-    final portalReady = _emailVerified && _phoneVerified && _mfaEnabled && _claimedAccountId != null;
+    final portalReady = _emailVerified && _phoneVerified;
 
     return Scaffold(
       backgroundColor: LoomStackBrand.surface,
@@ -1264,28 +1221,7 @@ class _CustomerPortalOnboardingPageState
                   ),
                   const SizedBox(height: 12),
                   _stepCard(
-                    title: '3. Claim invitation',
-                    done: _claimedAccountId != null,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        TextField(
-                          controller: _token,
-                          decoration: const InputDecoration(
-                            labelText: 'Staff-issued invitation code',
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        FilledButton(
-                          onPressed: _busy ? null : _claimInvitation,
-                          child: const Text('Claim customer account'),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  _stepCard(
-                    title: '4. Authenticator MFA',
+                    title: '3. Authenticator MFA (optional)',
                     done: _mfaEnabled,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1341,11 +1277,11 @@ class _CustomerPortalOnboardingPageState
                     const SizedBox(height: 16),
                     FilledButton.icon(
                       icon: const Icon(Icons.arrow_forward),
-                      label: const Text('Enter customer portal'),
+                      label: const Text('Enter customer showroom'),
                       onPressed: () {
                         Navigator.of(context).pushReplacement(
                           MaterialPageRoute(
-                            builder: (_) => CustomerPortalHomePage(api: widget.api),
+                            builder: (_) => CustomerShellPage(api: widget.api),
                           ),
                         );
                       },

@@ -13,21 +13,27 @@ export default function PortalPage() {
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
-  async function submitEnquiry(form: FormData, designId: string) {
+  const [linkedAccount, setLinkedAccount] = useState(true);
+
+  async function submitEnquiry(form: FormData, row: CatalogueRow) {
     setError("");
     setMessage("");
     try {
-      const result = await apiFetch<CatalogueRow>("sales/enquiries", {
+      const endpoint = linkedAccount ? "sales/enquiries" : "auth/portal/enquiries";
+      const result = await apiFetch<CatalogueRow>(endpoint, {
         method: "POST",
         headers: { "Idempotency-Key": crypto.randomUUID() },
         body: JSON.stringify({
-          design_id: designId,
+          design_id: String(row.design_id),
+          design_number: String(row.design_number ?? ""),
+          mill_name: String(row.mill_name ?? ""),
+          company_slug: String(row.company_slug ?? ""),
           quantity: Number(form.get("quantity")),
           unit: String(form.get("unit")),
         }),
       });
       setMessage(`Quotation enquiry ${String(result.enquiry_id)} submitted.`);
-      setEnquiries(await apiFetch<CatalogueRow[]>("sales/enquiries"));
+      setEnquiries(await apiFetch<CatalogueRow[]>(endpoint));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not submit enquiry");
     }
@@ -39,10 +45,22 @@ export default function PortalPage() {
       apiFetch<CatalogueRow[]>("sales/enquiries"),
     ])
       .then(([catalogue, history]) => {
+        setLinkedAccount(true);
         setRows(catalogue);
         setEnquiries(history);
       })
-      .catch((cause: Error) => setError(cause.message));
+      .catch(() => {
+        setLinkedAccount(false);
+        Promise.all([
+          apiFetch<CatalogueRow[]>("auth/portal/catalogue"),
+          apiFetch<CatalogueRow[]>("auth/portal/enquiries"),
+        ])
+          .then(([catalogue, history]) => {
+            setRows(catalogue);
+            setEnquiries(history);
+          })
+          .catch((cause: Error) => setError(cause.message));
+      });
   }, []);
 
   const filtered = rows.filter((row) =>
@@ -88,7 +106,7 @@ export default function PortalPage() {
               <span>{String(row.available_units)} units available</span>
               <form
                 className="create-form"
-                action={(form) => submitEnquiry(form, String(row.design_id))}
+                action={(form) => submitEnquiry(form, row)}
               >
                 <label>
                   Quantity

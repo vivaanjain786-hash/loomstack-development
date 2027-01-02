@@ -62,10 +62,10 @@ class _CustomerShellPageState extends State<CustomerShellPage> {
       final hasAcct = (widget.api.customerAccountId ?? '').isNotEmpty;
       final catFuture = hasAcct
           ? widget.api.getList('portal/catalogue').catchError((_) => <dynamic>[])
-          : Future<List<dynamic>>.value(<dynamic>[]);
+          : widget.api.getSelfServiceCatalogue().catchError((_) => <dynamic>[]);
       final enqFuture = hasAcct
           ? widget.api.getList('sales/enquiries').catchError((_) => <dynamic>[])
-          : Future<List<dynamic>>.value(<dynamic>[]);
+          : widget.api.getSelfServiceEnquiries().catchError((_) => <dynamic>[]);
       final invFuture = hasAcct
           ? widget.api.getList('sales/invoices').catchError((_) => <dynamic>[])
           : Future<List<dynamic>>.value(<dynamic>[]);
@@ -170,14 +170,26 @@ class _CustomerShellPageState extends State<CustomerShellPage> {
     LoomHaptics.confirm();
     var sent = 0;
     try {
+      final hasAcct = (widget.api.customerAccountId ?? '').isNotEmpty;
       for (final item in List.of(_quoteBag)) {
         final did = _fabricId(item.fabric);
         if (did.isEmpty) continue;
-        await widget.api.post(
-          'sales/enquiries',
-          {'design_id': did, 'quantity': item.qty, 'unit': item.unit},
-          idempotencyKey: const Uuid().v4(),
-        );
+        if (hasAcct) {
+          await widget.api.post(
+            'sales/enquiries',
+            {'design_id': did, 'quantity': item.qty, 'unit': item.unit},
+            idempotencyKey: const Uuid().v4(),
+          );
+        } else {
+          await widget.api.submitSelfServiceEnquiry({
+            'design_id': did,
+            'design_number': item.fabric['design_number']?.toString(),
+            'mill_name': item.fabric['mill_name']?.toString(),
+            'company_slug': item.fabric['company_slug']?.toString(),
+            'quantity': item.qty,
+            'unit': item.unit,
+          });
+        }
         sent++;
       }
       if (!mounted) return;
@@ -218,8 +230,7 @@ class _CustomerShellPageState extends State<CustomerShellPage> {
   bool get _onboardingIncomplete {
     final emailOk = _verification?['email_verified'] == true;
     final phoneOk = _verification?['phone_verified'] == true;
-    final mfaOk = _verification?['mfa_enabled'] == true;
-    return !(emailOk && phoneOk && mfaOk && (widget.api.customerAccountId ?? '').isNotEmpty);
+    return !(emailOk && phoneOk);
   }
 
   @override

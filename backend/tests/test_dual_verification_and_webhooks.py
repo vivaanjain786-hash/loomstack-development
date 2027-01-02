@@ -432,7 +432,8 @@ def test_live_neon_dual_verification_registration_gate_and_rls():
             ).mappings().one()
             assert p_ok["verified"] is True and p_ok["both_verified"] is True
 
-            # BOTH verified -> finalize atomically creates permanent app_user!
+            # BOTH verified -> finalize atomically creates permanent app_user
+            # AND isolated self-service customer_portal_profile (NO financial link!).
             created = conn.execute(
                 text("SELECT * FROM public.loomstack_pending_reg_finalize(:th)"),
                 {"th": tok_hash},
@@ -441,6 +442,41 @@ def test_live_neon_dual_verification_registration_gate_and_rls():
             assert created["phone_e164"] == phone
             assert created["email_verified_at"] is not None
             assert created["phone_verified_at"] is not None
+
+            # Verify self-service profile was auto-established without any financial link.
+            profile = conn.execute(
+                text("SELECT * FROM public.loomstack_auth_get_or_init_portal_profile(:uid)"),
+                {"uid": created["user_id"]},
+            ).mappings().one()
+            assert profile["account_tier"] == "SELF_SERVICE"
+            assert profile["linked_company_id"] is None
+            assert profile["linked_customer_account_id"] is None
+
+            # Verify direct table access is strictly blocked for loomstack_app.
+            for tbl in ("customer_portal_profile", "customer_portal_enquiry"):
+                sp = conn.begin_nested()
+                with pytest.raises(DBAPIError):
+                    conn.execute(text(f"SELECT count(*) FROM public.{tbl}"))
+                sp.rollback()
+
+            # Verify self-service enquiry works & is strictly isolated by user_id.
+            enq = conn.execute(
+                text(
+                    "SELECT * FROM public.loomstack_portal_submit_self_enquiry("
+                    ":uid, 'meghaji', 'd1', 'RAY-402', 'Raymond', 50, 'METRE', 'Need swatch')"
+                ),
+                {"uid": created["user_id"]},
+            ).mappings().one()
+            listed_own = conn.execute(
+                text("SELECT * FROM public.loomstack_portal_list_self_enquiries(:uid)"),
+                {"uid": created["user_id"]},
+            ).mappings().all()
+            listed_other = conn.execute(
+                text("SELECT * FROM public.loomstack_portal_list_self_enquiries(:uid)"),
+                {"uid": uuid4()},
+            ).mappings().all()
+            assert len(listed_own) == 1 and listed_own[0]["enquiry_id"] == enq["enquiry_id"]
+            assert listed_other == []
         finally:
             tx.rollback()
 

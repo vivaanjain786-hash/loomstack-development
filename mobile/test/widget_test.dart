@@ -263,4 +263,28 @@ void main() {
     expect(find.text('Request quotation'), findsOneWidget);
     api.dispose();
   });
+
+  testWidgets('customer onboarding removes mandatory invitation step', (tester) async {
+    final client = MockClient((req) async {
+      if (req.url.path.endsWith('verification/status')) {
+        return http.Response(
+          '{"email":"buyer@example.com","phone":"+919820112233","email_verified":true,"phone_verified":true,"mfa_enabled":false,"providers":{}}',
+          200,
+        );
+      }
+      return http.Response('{}', 200);
+    });
+    final api = LoomStackApi(baseUrl: 'http://127.0.0.1:5000', client: client);
+    api.session = 'tok_12345678901234567890';
+    await tester.pumpWidget(
+      MaterialApp(theme: buildLoomTheme(), home: CustomerPortalOnboardingPage(api: api)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('invitation'), findsNothing);
+    expect(find.text('Claim customer account'), findsNothing);
+    expect(find.text('Enter customer showroom'), findsOneWidget);
+    expect(find.text('3. Authenticator MFA (optional)'), findsOneWidget);
+    api.dispose();
+  });
 }
