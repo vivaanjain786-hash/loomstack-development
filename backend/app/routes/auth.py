@@ -1187,7 +1187,8 @@ def request_verification_code():
     ttl = int(current_app.config.get("OTP_TTL_SECONDS", 300))
     cooldown = int(current_app.config.get("OTP_RESEND_COOLDOWN_SECONDS", 60))
     mode_cfg = str(current_app.config.get("AUTH_VERIFICATION_MODE", "sandbox")).upper()
-    provider_mode = "TEST" if mode_cfg == "TEST" else "SANDBOX"
+    wa_ready = bool(provider_readiness(current_app.config)["whatsapp"]["configured"])
+    provider_mode = "TEST" if mode_cfg == "TEST" else ("LIVE" if wa_ready else "SANDBOX")
 
     try:
         row = (
@@ -1231,8 +1232,10 @@ def request_verification_code():
         body=f"Your verification code expires in {max(1, ttl // 60)} minutes.",
         idempotency_key=str(row["challenge_id"]),
         config=current_app.config,
+        otp_code=otp,
     )
 
+    http_status = 502 if delivery["status"] == "FAILED" else 201
     return jsonify(
         {
             "challenge_id": str(row["challenge_id"]),
@@ -1244,8 +1247,9 @@ def request_verification_code():
             "provider_mode": delivery["mode"],
             "delivery_status": delivery["status"],
             "message": delivery["message"],
+            **({"error_code": delivery["error_code"]} if delivery.get("error_code") else {}),
         }
-    ), 201
+    ), http_status
 
 
 @auth_bp.post("/verification/confirm")

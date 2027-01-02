@@ -227,7 +227,9 @@ class _CustomerPortalOnboardingPageState
   String? _claimedAccountId;
   String? _emailSender;
   int _emailCooldownSec = 0;
+  int _phoneCooldownSec = 0;
   Timer? _cooldownTimer;
+  Timer? _phoneCooldownTimer;
   List<String> _recoveryCodes = <String>[];
 
   String? _error;
@@ -256,6 +258,7 @@ class _CustomerPortalOnboardingPageState
   @override
   void dispose() {
     _cooldownTimer?.cancel();
+    _phoneCooldownTimer?.cancel();
     _token.dispose();
     _email.dispose();
     _phone.dispose();
@@ -269,19 +272,64 @@ class _CustomerPortalOnboardingPageState
     if (_emailChallengeId != null) {
       await _storage.writeSession('email_challenge_id', _emailChallengeId!);
     }
+    if (_phoneChallengeId != null) {
+      await _storage.writeSession('phone_challenge_id', _phoneChallengeId!);
+    }
     if (widget.initialEmailResendAfter != null) {
       await _storage.writeSession('email_resend_after', widget.initialEmailResendAfter!);
     }
   }
 
   Future<void> _restoreChallengeState() async {
-    if (_emailChallengeId != null) return;
-    final savedId = await _storage.readSession('email_challenge_id');
-    final savedResend = await _storage.readSession('email_resend_after');
-    if (savedId != null && savedId.isNotEmpty) {
-      _emailChallengeId = savedId;
-      _startCooldownFromIso(savedResend);
+    if (_emailChallengeId == null) {
+      final savedId = await _storage.readSession('email_challenge_id');
+      final savedResend = await _storage.readSession('email_resend_after');
+      if (savedId != null && savedId.isNotEmpty) {
+        _emailChallengeId = savedId;
+        _startCooldownFromIso(savedResend);
+      }
     }
+    if (_phoneChallengeId == null) {
+      final savedPhoneId = await _storage.readSession('phone_challenge_id');
+      final savedPhoneResend = await _storage.readSession('phone_resend_after');
+      if (savedPhoneId != null && savedPhoneId.isNotEmpty) {
+        _phoneChallengeId = savedPhoneId;
+        _startPhoneCooldownFromIso(savedPhoneResend);
+      }
+    }
+  }
+
+  void _startPhoneCooldownFromIso(String? iso) {
+    if (iso == null || iso.isEmpty) return;
+    final target = DateTime.tryParse(iso);
+    if (target == null) return;
+    final diff = target.difference(DateTime.now()).inSeconds;
+    if (diff > 0) _startPhoneCooldown(diff);
+  }
+
+  void _startPhoneCooldown(int seconds) {
+    _phoneCooldownTimer?.cancel();
+    setState(() => _phoneCooldownSec = seconds);
+    _phoneCooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_phoneCooldownSec <= 1) {
+        timer.cancel();
+        setState(() => _phoneCooldownSec = 0);
+      } else {
+        setState(() => _phoneCooldownSec -= 1);
+      }
+    });
+  }
+
+  Future<void> _pasteOtpInto(TextEditingController ctrl) async {
+    final data = await Clipboard.getData('text/plain');
+    final digits = (data?.text ?? '').replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isEmpty) return;
+    ctrl.text = digits.length > 6 ? digits.substring(0, 6) : digits;
+    ctrl.selection = TextSelection.collapsed(offset: ctrl.text.length);
   }
 
   void _startCooldownFromIso(String? iso) {
@@ -360,6 +408,7 @@ class _CustomerPortalOnboardingPageState
           _startCooldownFromIso(res['resend_after']?.toString());
         } else {
           _phoneChallengeId = res['challenge_id']?.toString();
+          _startPhoneCooldownFromIso(res['resend_after']?.toString());
         }
         _notice = res['message']?.toString() ??
             'Verification challenge created (${res['provider_mode']}).';
@@ -369,6 +418,14 @@ class _CustomerPortalOnboardingPageState
         if (res['resend_after'] != null) {
           await _storage.writeSession(
             'email_resend_after',
+            res['resend_after'].toString(),
+          );
+        }
+      } else {
+        await _persistChallengeState();
+        if (res['resend_after'] != null) {
+          await _storage.writeSession(
+            'phone_resend_after',
             res['resend_after'].toString(),
           );
         }
@@ -402,9 +459,15 @@ class _CustomerPortalOnboardingPageState
       if (!mounted) return;
       setState(() => _notice = '${channel == 'EMAIL' ? 'Email' : 'Mobile'} verified.');
       if (channel == 'EMAIL') {
-        await _storage.clearAll();
+        await _storage.writeSession('email_challenge_id', '');
+        await _storage.writeSession('email_resend_after', '');
         _cooldownTimer?.cancel();
         _emailChallengeId = null;
+      } else {
+        await _storage.writeSession('phone_challenge_id', '');
+        await _storage.writeSession('phone_resend_after', '');
+        _phoneCooldownTimer?.cancel();
+        _phoneChallengeId = null;
       }
       await _loadStatus();
     } on ApiException catch (e) {
@@ -614,9 +677,14 @@ class _CustomerPortalOnboardingPageState
                                   keyboardType: TextInputType.number,
                                   maxLength: 6,
                                   inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                                  decoration: const InputDecoration(
+                                  decoration: InputDecoration(
                                     labelText: '6-digit email code',
                                     counterText: '',
+                                    suffixIcon: IconButton(
+                                      tooltip: 'Paste code',
+                                      icon: const Icon(Icons.paste, size: 18),
+                                      onPressed: () => _pasteOtpInto(_emailOtp),
+                                    ),
                                   ),
                                 ),
                                 const SizedBox(height: 8),
@@ -640,32 +708,60 @@ class _CustomerPortalOnboardingPageState
                               TextField(
                                 controller: _phone,
                                 keyboardType: TextInputType.phone,
-                                decoration: const InputDecoration(labelText: 'Mobile number'),
+                                decoration: const InputDecoration(
+                                  labelText: 'Mobile number (E.164, e.g. +919820123456)',
+                                ),
                               ),
-                              if (!_smsLive)
+                              if (_smsLive)
                                 const Padding(
                                   padding: EdgeInsets.only(top: 6),
                                   child: Text(
-                                    'Live SMS/WhatsApp delivery is not configured yet (sandbox mode).',
+                                    'Codes sent via official WhatsApp Cloud API (expires in 5 min)',
+                                    style: TextStyle(color: LoomStackBrand.teal, fontSize: 12),
+                                  ),
+                                )
+                              else
+                                const Padding(
+                                  padding: EdgeInsets.only(top: 6),
+                                  child: Text(
+                                    'Live WhatsApp delivery is not configured yet (sandbox mode).',
                                     style: TextStyle(color: LoomStackBrand.warnFg, fontSize: 12),
                                   ),
                                 ),
                               const SizedBox(height: 8),
                               OutlinedButton(
-                                onPressed: _busy ? null : () => _requestOtp('PHONE'),
-                                child: const Text('Send mobile code'),
+                                onPressed: (_busy || _phoneCooldownSec > 0)
+                                    ? null
+                                    : () => _requestOtp('PHONE'),
+                                child: Text(
+                                  _phoneCooldownSec > 0
+                                      ? 'Resend code in ${_phoneCooldownSec}s'
+                                      : (_phoneChallengeId != null
+                                          ? 'Resend WhatsApp code'
+                                          : 'Send WhatsApp code'),
+                                ),
                               ),
                               if (_phoneChallengeId != null) ...[
                                 const SizedBox(height: 8),
                                 TextField(
                                   controller: _phoneOtp,
                                   keyboardType: TextInputType.number,
-                                  decoration: const InputDecoration(labelText: '6-digit mobile code'),
+                                  maxLength: 6,
+                                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                                  decoration: InputDecoration(
+                                    labelText: '6-digit WhatsApp code',
+                                    counterText: '',
+                                    suffixIcon: IconButton(
+                                      tooltip: 'Paste code',
+                                      icon: const Icon(Icons.paste, size: 18),
+                                      onPressed: () => _pasteOtpInto(_phoneOtp),
+                                    ),
+                                  ),
                                 ),
                                 const SizedBox(height: 8),
                                 FilledButton(
                                   onPressed: _busy ? null : () => _confirmOtp('PHONE'),
-                                  child: const Text('Confirm mobile'),
+                                  child: Text(_busy ? 'Verifying…' : 'Confirm WhatsApp code'),
                                 ),
                               ],
                             ],

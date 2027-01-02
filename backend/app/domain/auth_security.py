@@ -244,11 +244,10 @@ def hash_recovery_code(code: str) -> str:
 
 def provider_readiness(config: Any) -> dict[str, Any]:
     from integrations.gmail_sender import gmail_sender_readiness
+    from integrations.whatsapp_sender import whatsapp_otp_readiness
 
     email_status = gmail_sender_readiness(config)
-    whatsapp_live = bool(
-        config.get("WHATSAPP_ACCESS_TOKEN") and config.get("WHATSAPP_PHONE_NUMBER_ID")
-    )
+    wa_status = whatsapp_otp_readiness(config)
     sms_live = bool(config.get("SMS_PROVIDER_API_KEY"))
     return {
         "email": {
@@ -260,9 +259,13 @@ def provider_readiness(config: Any) -> dict[str, Any]:
             "has_refresh_token": bool(email_status.get("has_refresh_token")),
         },
         "whatsapp": {
-            "configured": whatsapp_live,
-            "mode": "LIVE" if whatsapp_live else "SANDBOX",
-            "status": "READY" if whatsapp_live else "NOT_CONFIGURED",
+            "configured": bool(wa_status["configured"]),
+            "mode": wa_status["mode"],
+            "status": wa_status["status"],
+            "provider": wa_status["provider"],
+            "graph_api_version": wa_status.get("graph_api_version"),
+            "template_name": wa_status.get("template_name"),
+            "template_language": wa_status.get("template_language"),
         },
         "sms": {
             "configured": sms_live,
@@ -282,12 +285,13 @@ def dispatch_verification_message(
     idempotency_key: str,
     config: Any,
     html_body: str | None = None,
+    otp_code: str = "",
     company_code: str | None = None,
     company_id: str | None = None,
 ) -> dict[str, Any]:
-    """Send verification via live Gmail API (EMAIL) or honest sandbox adapter.
+    """Send verification via live Gmail API (EMAIL) or Meta WhatsApp Cloud API (PHONE).
 
-    Never fabricates live delivery and never logs OTPs or OAuth credentials.
+    Never fabricates live delivery and never logs OTPs or OAuth/API credentials.
     """
     mode_setting = str(config.get("AUTH_VERIFICATION_MODE", "sandbox")).lower()
     if mode_setting == "test":
@@ -346,6 +350,37 @@ def dispatch_verification_message(
             idempotency_key=idempotency_key,
         )
     else:
+        from integrations.whatsapp_sender import (
+            WhatsAppProviderError,
+            send_whatsapp_otp_template,
+            whatsapp_otp_readiness,
+        )
+
+        wa_ready = whatsapp_otp_readiness(config)
+        if wa_ready["configured"] and otp_code:
+            try:
+                sent = send_whatsapp_otp_template(
+                    recipient_phone=destination,
+                    otp_code=otp_code,
+                    config=config,
+                )
+                return {
+                    "provider": sent["provider"],
+                    "mode": sent["mode"],
+                    "status": sent["status"],
+                    "external_reference": sent["message_id"],
+                    "message": "Verification code sent on WhatsApp.",
+                }
+            except WhatsAppProviderError as exc:
+                return {
+                    "provider": "whatsapp-cloud-api",
+                    "mode": "LIVE",
+                    "status": "FAILED",
+                    "external_reference": None,
+                    "error_code": exc.code,
+                    "message": str(exc),
+                }
+
         outcome = SandboxWhatsAppAdapter().send(
             destination=destination,
             subject=subject,
