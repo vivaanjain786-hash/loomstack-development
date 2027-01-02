@@ -443,3 +443,124 @@ def test_live_neon_dual_verification_registration_gate_and_rls():
             assert created["phone_verified_at"] is not None
         finally:
             tx.rollback()
+
+
+def test_register_customer_operational_error_returns_503_not_400():
+    from sqlalchemy.exc import OperationalError
+
+    app = create_app({"TESTING": True, "SECRET_KEY": "unit-secret"})
+    fake_engine = MagicMock()
+    fake_cm = MagicMock()
+    fake_cm.__enter__.side_effect = OperationalError(
+        "SELECT 1", {}, Exception("failed to resolve host")
+    )
+    fake_engine.begin.return_value = fake_cm
+
+    with patch("app.routes.auth._get_engine", return_value=fake_engine):
+        resp = app.test_client().post(
+            "/api/v1/auth/customer/register",
+            json={
+                "full_name": "DNS Fail Test",
+                "email": "dns-fail@example.invalid",
+                "phone": "+919820112233",
+                "password": "StrongTest!2027",
+            },
+        )
+    assert resp.status_code == 503
+    body = resp.get_json()
+    assert body["error"]["code"] == "DATABASE_UNAVAILABLE"
+    assert "resolve host" not in body["error"]["message"]
+
+
+def test_register_customer_unexpected_sqlstate_returns_500_not_400():
+    app = create_app({"TESTING": True, "SECRET_KEY": "unit-secret"})
+
+    class _FakePgErr(Exception):
+        sqlstate = "42501"
+
+    fake_engine = MagicMock()
+    fake_cm = MagicMock()
+    fake_cm.__enter__.side_effect = DBAPIError("SELECT 1", {}, _FakePgErr("permission denied"))
+    fake_engine.begin.return_value = fake_cm
+
+    with patch("app.routes.auth._get_engine", return_value=fake_engine):
+        resp = app.test_client().post(
+            "/api/v1/auth/customer/register",
+            json={
+                "full_name": "Perm Fail Test",
+                "email": "perm-fail@example.invalid",
+                "phone": "+919820112233",
+                "password": "StrongTest!2027",
+            },
+        )
+    assert resp.status_code == 500
+    assert resp.get_json()["error"]["code"] == "REGISTRATION_FAILED"
+
+
+def test_register_customer_provider_failure_keeps_pending_reg_and_returns_202():
+    from datetime import UTC, datetime, timedelta
+
+    app = create_app({"TESTING": True, "SECRET_KEY": "unit-secret"})
+    reg_id = uuid4()
+    exp = datetime.now(UTC) + timedelta(hours=24)
+    resend = datetime.now(UTC) + timedelta(seconds=60)
+    recorded: list[str] = []
+
+    fake_conn = MagicMock()
+
+    def _exec(stmt, params=None):
+        sql = str(stmt)
+        res = MagicMock()
+        if "loomstack_pending_reg_create(" in sql:
+            res.mappings.return_value.one.return_value = {
+                "registration_id": reg_id,
+                "email": "retry-ok@example.invalid",
+                "phone_e164": "+919820112233",
+                "full_name": "Retry Test",
+                "expires_at": exp,
+            }
+        elif "loomstack_pending_reg_create_otp" in sql:
+            res.mappings.return_value.one.return_value = {
+                "challenge_id": uuid4(),
+                "registration_id": reg_id,
+                "destination": params["destination"],
+                "expires_at": exp,
+                "resend_after": resend,
+            }
+        elif "loomstack_pending_reg_record_delivery" in sql:
+            recorded.append(params["status"])
+        return res
+
+    fake_conn.execute.side_effect = _exec
+    fake_cm = MagicMock()
+    fake_cm.__enter__.return_value = fake_conn
+    fake_engine = MagicMock()
+    fake_engine.begin.return_value = fake_cm
+
+    def _fake_dispatch(**kw):
+        if kw["channel"] == "EMAIL":
+            return {"mode": "SANDBOX", "status": "NOT_CONFIGURED", "message": "not ready"}
+        raise RuntimeError("WhatsApp socket timeout")
+
+    with (
+        patch("app.routes.auth._get_engine", return_value=fake_engine),
+        patch("app.routes.auth.dispatch_verification_message", side_effect=_fake_dispatch),
+    ):
+        resp = app.test_client().post(
+            "/api/v1/auth/customer/register",
+            json={
+                "full_name": "Retry Test",
+                "email": "retry-ok@example.invalid",
+                "phone": "+919820112233",
+                "password": "StrongTest!2027",
+            },
+        )
+    assert resp.status_code == 202
+    data = resp.get_json()
+    assert data["account_created"] is False
+    assert data["session"] is None
+    assert data["registration_token"]
+    assert data["email_delivery_status"] == "SANDBOX_QUEUED"
+    assert data["phone_delivery_status"] == "FAILED"
+    assert data["phone_error_code"] == "PROVIDER_ERROR"
+    assert recorded == ["SANDBOX_QUEUED", "FAILED"]

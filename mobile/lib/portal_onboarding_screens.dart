@@ -277,8 +277,12 @@ class _CustomerDualVerificationPageState
     _phoneMode = widget.initialPhoneMode;
     _phoneStatus = widget.initialPhoneStatus;
     _notice = widget.initialNotice;
-    _startCooldown('EMAIL', widget.initialEmailResendAfter);
-    _startCooldown('PHONE', widget.initialPhoneResendAfter);
+    if (widget.initialEmailStatus != 'FAILED') {
+      _startCooldown('EMAIL', widget.initialEmailResendAfter);
+    }
+    if (widget.initialPhoneStatus != 'FAILED') {
+      _startCooldown('PHONE', widget.initialPhoneResendAfter);
+    }
   }
 
   @override

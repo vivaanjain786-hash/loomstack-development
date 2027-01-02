@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 
 from flask import Blueprint, current_app, g, jsonify, request
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 
 from app.domain.auth_security import (
     build_otpauth_uri,
@@ -960,35 +960,67 @@ def _pending_provider_mode(channel: str) -> str:
     return "LIVE" if ready[key]["configured"] else "SANDBOX"
 
 
-def _issue_pending_otp(
+_ALLOWED_DELIVERY_STATUSES = frozenset(
+    {"PENDING", "SENT", "DELIVERED", "READ", "FAILED", "SANDBOX_QUEUED", "TEST_CAPTURED"}
+)
+
+
+def _normalize_delivery_status(raw_status: object) -> str:
+    status = str(raw_status or "").upper().strip()
+    if status in _ALLOWED_DELIVERY_STATUSES:
+        return status
+    if status == "NOT_CONFIGURED":
+        return "SANDBOX_QUEUED"
+    return "FAILED"
+
+
+def _db_error_response(exc: DBAPIError, *, default_code: str, default_message: str):
+    """Map database exceptions honestly without turning outages into HTTP 400."""
+    orig = getattr(exc, "orig", None)
+    sqlstate = str(getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None) or "")
+    current_app.logger.warning(
+        "auth_db_error code=%s sqlstate=%s exc=%s conn_invalidated=%s",
+        default_code,
+        sqlstate or "none",
+        type(orig or exc).__name__,
+        bool(getattr(exc, "connection_invalidated", False)),
+    )
+    if (
+        isinstance(exc, OperationalError)
+        or getattr(exc, "connection_invalidated", False)
+        or sqlstate.startswith(("08", "53", "57"))
+    ):
+        return _error(
+            "DATABASE_UNAVAILABLE",
+            "Database is temporarily unreachable. Please check your connection and try again.",
+            503,
+        )
+    if sqlstate == "23505" or "already exists" in str(exc).lower():
+        return _error("EMAIL_EXISTS", "An account with this email already exists.", 409)
+    if "cooldown" in str(exc).lower():
+        return _error(
+            "COOLDOWN_ACTIVE",
+            "Please wait before requesting another verification code.",
+            429,
+        )
+    if sqlstate == "22023":
+        return _error("VALIDATION_ERROR", default_message, 400)
+    return _error(default_code, default_message, 500)
+
+
+def _create_pending_otp_row(
     connection,
     *,
     token_hash: str,
+    reg_id: str,
     channel: str,
     destination: str,
-    recipient_name: str,
 ) -> dict:
     ttl = int(current_app.config.get("OTP_TTL_SECONDS", 300))
     cooldown = int(current_app.config.get("OTP_RESEND_COOLDOWN_SECONDS", 60))
     mode = _pending_provider_mode(channel)
     otp = generate_otp_code(6)
     purpose = "EMAIL_VERIFY" if channel == "EMAIL" else "PHONE_VERIFY"
-
-    # Temporary placeholder hash; updated immediately once registration_id is returned?
-    # Better: look up registration_id first so code_sha256 binds to registration_id.
-    reg_row = (
-        connection.execute(
-            text(
-                "SELECT registration_id FROM public.loomstack_pending_reg_get_by_token(:token_hash)"
-            ),
-            {"token_hash": token_hash},
-        )
-        .mappings()
-        .one_or_none()
-    )
-    if reg_row is None:
-        raise ValueError("Pending registration not found.")
-    reg_id = str(reg_row["registration_id"])
     otp_hash = hash_otp_code(
         reg_id,
         channel,
@@ -1021,50 +1053,171 @@ def _issue_pending_otp(
         .mappings()
         .one()
     )
-    if channel == "EMAIL":
-        rendered = render_email_template(
-            "email_verification_otp",
-            company_name=str(current_app.config.get("GMAIL_SENDER_NAME", "Meghaji & Co.")),
-            recipient_name=recipient_name,
-            otp_code=otp,
-            ttl_minutes=max(1, ttl // 60),
-            purpose_label="Email Verification",
-        )
-        delivery = dispatch_verification_message(
-            channel="EMAIL",
-            destination=destination,
-            subject=rendered["subject"],
-            body=rendered["text"],
-            html_body=rendered["html"],
-            idempotency_key=f"pending-otp:{row['challenge_id']}",
-            config=current_app.config,
-        )
-    else:
-        delivery = dispatch_verification_message(
-            channel="PHONE",
-            destination=destination,
-            subject="LoomStack verification code",
-            body=f"Your verification code expires in {max(1, ttl // 60)} minutes.",
-            idempotency_key=f"pending-otp:{row['challenge_id']}",
-            config=current_app.config,
-            otp_code=otp,
-        )
-
-    connection.execute(
-        text(
-            "SELECT public.loomstack_pending_reg_record_delivery(:cid, :status, :msg_id)"
-        ),
-        {
-            "cid": row["challenge_id"],
-            "status": delivery.get("status", "FAILED"),
-            "msg_id": delivery.get("external_reference"),
-        },
-    )
     return {
         "challenge_id": str(row["challenge_id"]),
         "destination": row["destination"],
         "expires_at": row["expires_at"].isoformat(),
         "resend_after": row["resend_after"].isoformat(),
+        "ttl": ttl,
+        "otp": otp,
+        "mode": mode,
+    }
+
+
+def _dispatch_and_record_pending_otp(
+    engine,
+    *,
+    challenge: dict,
+    channel: str,
+    recipient_name: str,
+) -> dict:
+    """Dispatch OTP outside the registration DB transaction so failures never lose signup."""
+    ttl = int(challenge["ttl"])
+    otp = str(challenge["otp"])
+    destination = str(challenge["destination"])
+    challenge_id = str(challenge["challenge_id"])
+    try:
+        if channel == "EMAIL":
+            rendered = render_email_template(
+                "email_verification_otp",
+                {
+                    "recipient_name": recipient_name,
+                    "otp_code": otp,
+                    "expiry_minutes": max(1, ttl // 60),
+                },
+                company_name=str(current_app.config.get("GMAIL_SENDER_NAME", "Meghaji & Co.")),
+            )
+            delivery = dispatch_verification_message(
+                channel="EMAIL",
+                destination=destination,
+                subject=rendered.subject,
+                body=rendered.text_body,
+                html_body=rendered.html_body,
+                idempotency_key=f"pending-otp:{challenge_id}",
+                config=current_app.config,
+            )
+        else:
+            delivery = dispatch_verification_message(
+                channel="PHONE",
+                destination=destination,
+                subject="LoomStack verification code",
+                body=f"Your verification code expires in {max(1, ttl // 60)} minutes.",
+                idempotency_key=f"pending-otp:{challenge_id}",
+                config=current_app.config,
+                otp_code=otp,
+            )
+    except Exception as exc:
+        current_app.logger.warning(
+            "pending_otp_dispatch_error channel=%s exc=%s", channel, type(exc).__name__
+        )
+        delivery = {
+            "mode": challenge["mode"],
+            "status": "FAILED",
+            "external_reference": None,
+            "error_code": "PROVIDER_ERROR",
+            "message": "Could not send verification code right now. Tap Resend to retry.",
+        }
+
+    norm_status = _normalize_delivery_status(delivery.get("status"))
+    delivery["status"] = norm_status
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "SELECT public.loomstack_pending_reg_record_delivery(:cid, :status, :msg_id)"
+                ),
+                {
+                    "cid": UUID(challenge_id),
+                    "status": norm_status,
+                    "msg_id": delivery.get("external_reference"),
+                },
+            )
+    except DBAPIError as exc:
+        orig = getattr(exc, "orig", None)
+        sqlstate = str(getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None) or "")
+        current_app.logger.warning(
+            "pending_otp_record_delivery_failed channel=%s sqlstate=%s",
+            channel,
+            sqlstate or "none",
+        )
+    return delivery
+
+
+def _issue_pending_otp(
+    connection,
+    *,
+    token_hash: str,
+    channel: str,
+    destination: str,
+    recipient_name: str,
+) -> dict:
+    reg_row = (
+        connection.execute(
+            text(
+                "SELECT registration_id FROM public.loomstack_pending_reg_get_by_token(:token_hash)"
+            ),
+            {"token_hash": token_hash},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if reg_row is None:
+        raise ValueError("Pending registration not found.")
+    challenge = _create_pending_otp_row(
+        connection,
+        token_hash=token_hash,
+        reg_id=str(reg_row["registration_id"]),
+        channel=channel,
+        destination=destination,
+    )
+    if channel == "EMAIL":
+        rendered = render_email_template(
+            "email_verification_otp",
+            {
+                "recipient_name": recipient_name,
+                "otp_code": challenge["otp"],
+                "expiry_minutes": max(1, int(challenge["ttl"]) // 60),
+            },
+            company_name=str(current_app.config.get("GMAIL_SENDER_NAME", "Meghaji & Co.")),
+        )
+        delivery = dispatch_verification_message(
+            channel="EMAIL",
+            destination=destination,
+            subject=rendered.subject,
+            body=rendered.text_body,
+            html_body=rendered.html_body,
+            idempotency_key=f"pending-otp:{challenge['challenge_id']}",
+            config=current_app.config,
+        )
+    else:
+        ttl_mins = max(1, int(challenge["ttl"]) // 60)
+        delivery = dispatch_verification_message(
+            channel="PHONE",
+            destination=destination,
+            subject="LoomStack verification code",
+            body=f"Your verification code expires in {ttl_mins} minutes.",
+            idempotency_key=f"pending-otp:{challenge['challenge_id']}",
+            config=current_app.config,
+            otp_code=challenge["otp"],
+        )
+
+    norm_status = _normalize_delivery_status(delivery.get("status"))
+    delivery["status"] = norm_status
+    connection.execute(
+        text(
+            "SELECT public.loomstack_pending_reg_record_delivery(:cid, :status, :msg_id)"
+        ),
+        {
+            "cid": UUID(challenge["challenge_id"]),
+            "status": norm_status,
+            "msg_id": delivery.get("external_reference"),
+        },
+    )
+    return {
+        "challenge_id": challenge["challenge_id"],
+        "destination": challenge["destination"],
+        "expires_at": challenge["expires_at"],
+        "resend_after": challenge["resend_after"],
         "delivery": delivery,
     }
 
@@ -1105,16 +1258,15 @@ def _finalize_pending_registration(connection, *, token_hash: str, ip_addr: str)
     try:
         rendered = render_email_template(
             "customer_welcome",
+            {"recipient_name": str(user["full_name"])},
             company_name=str(current_app.config.get("GMAIL_SENDER_NAME", "Meghaji & Co.")),
-            recipient_name=str(user["full_name"]),
-            customer_name=str(user["full_name"]),
         )
         dispatch_verification_message(
             channel="EMAIL",
             destination=str(user["email"]),
-            subject=rendered["subject"],
-            body=rendered["text"],
-            html_body=rendered["html"],
+            subject=rendered.subject,
+            body=rendered.text_body,
+            html_body=rendered.html_body,
             idempotency_key=f"welcome:{user['user_id']}",
             config=current_app.config,
         )
@@ -1208,27 +1360,35 @@ def register_customer():
                 .mappings()
                 .one()
             )
-            email_otp = _issue_pending_otp(
+            email_ch = _create_pending_otp_row(
                 connection,
                 token_hash=reg_token_hash,
+                reg_id=str(reg["registration_id"]),
                 channel="EMAIL",
                 destination=email,
-                recipient_name=full_name,
             )
-            phone_otp = _issue_pending_otp(
+            phone_ch = _create_pending_otp_row(
                 connection,
                 token_hash=reg_token_hash,
+                reg_id=str(reg["registration_id"]),
                 channel="PHONE",
                 destination=phone,
-                recipient_name=full_name,
             )
     except DBAPIError as exc:
-        if "23505" in str(exc) or "already exists" in str(exc).lower():
-            return _error("EMAIL_EXISTS", "An account with this email already exists.", 409)
-        return _error("REGISTRATION_FAILED", "Could not start registration.", 400)
+        return _db_error_response(
+            exc,
+            default_code="REGISTRATION_FAILED",
+            default_message="Could not start registration.",
+        )
 
-    email_del = email_otp["delivery"]
-    phone_del = phone_otp["delivery"]
+    # Dispatch external OTP messages OUTSIDE the DB transaction so any Gmail or
+    # WhatsApp error still preserves the pending registration for safe retry.
+    email_del = _dispatch_and_record_pending_otp(
+        engine, challenge=email_ch, channel="EMAIL", recipient_name=full_name
+    )
+    phone_del = _dispatch_and_record_pending_otp(
+        engine, challenge=phone_ch, channel="PHONE", recipient_name=full_name
+    )
     return jsonify(
         {
             "registration_token": raw_reg_token,
@@ -1243,19 +1403,34 @@ def register_customer():
             "phone_verified": False,
             "session": None,
             "expires_at": reg["expires_at"].isoformat(),
-            "verification_challenge_id": email_otp["challenge_id"],
-            "email_challenge_id": email_otp["challenge_id"],
-            "email_resend_after": email_otp["resend_after"],
-            "resend_after": email_otp["resend_after"],
+            "verification_challenge_id": email_ch["challenge_id"],
+            "email_challenge_id": email_ch["challenge_id"],
+            "email_resend_after": email_ch["resend_after"],
+            "resend_after": email_ch["resend_after"],
             "email_provider_mode": email_del.get("mode", "SANDBOX"),
             "email_delivery_status": email_del.get("status", "FAILED"),
-            "phone_challenge_id": phone_otp["challenge_id"],
-            "phone_resend_after": phone_otp["resend_after"],
+            **(
+                {"email_error_code": email_del["error_code"]}
+                if email_del.get("error_code")
+                else {}
+            ),
+            "phone_challenge_id": phone_ch["challenge_id"],
+            "phone_resend_after": phone_ch["resend_after"],
             "phone_provider_mode": phone_del.get("mode", "SANDBOX"),
             "phone_delivery_status": phone_del.get("status", "FAILED"),
+            **(
+                {"phone_error_code": phone_del["error_code"]}
+                if phone_del.get("error_code")
+                else {}
+            ),
             "message": (
                 "Registration started. Verify BOTH your email and WhatsApp codes "
                 "within 24 hours to create your account."
+                if email_del.get("status") != "FAILED" and phone_del.get("status") != "FAILED"
+                else (
+                    "Registration saved. One or more verification codes could not be sent yet; "
+                    "you can retry delivery on the next screen."
+                )
             ),
         }
     ), 202
@@ -1336,31 +1511,32 @@ def pending_registration_resend():
                     409,
                 )
             dest = str(reg["email"] if channel == "EMAIL" else reg["phone_e164"])
-            issued = _issue_pending_otp(
+            challenge = _create_pending_otp_row(
                 connection,
                 token_hash=token_hash,
+                reg_id=str(reg["registration_id"]),
                 channel=channel,
                 destination=dest,
-                recipient_name=str(reg["full_name"]),
             )
+            recipient_name = str(reg["full_name"])
     except DBAPIError as exc:
-        if "cooldown" in str(exc).lower():
-            return _error(
-                "COOLDOWN_ACTIVE",
-                "Please wait before requesting another verification code.",
-                429,
-            )
-        return _error("CHALLENGE_FAILED", "Unable to resend verification code.", 400)
+        return _db_error_response(
+            exc,
+            default_code="CHALLENGE_FAILED",
+            default_message="Unable to resend verification code.",
+        )
 
-    del_info = issued["delivery"]
+    del_info = _dispatch_and_record_pending_otp(
+        engine, challenge=challenge, channel=channel, recipient_name=recipient_name
+    )
     http_status = 502 if del_info.get("status") == "FAILED" else 200
     return jsonify(
         {
-            "challenge_id": issued["challenge_id"],
+            "challenge_id": challenge["challenge_id"],
             "channel": channel,
-            "destination": issued["destination"],
-            "expires_at": issued["expires_at"],
-            "resend_after": issued["resend_after"],
+            "destination": challenge["destination"],
+            "expires_at": challenge["expires_at"],
+            "resend_after": challenge["resend_after"],
             "provider_mode": del_info.get("mode", "SANDBOX"),
             "delivery_status": del_info.get("status", "FAILED"),
             "message": del_info.get("message", "Verification code processed."),
@@ -1526,21 +1702,24 @@ def pending_registration_change_contact():
                 .mappings()
                 .one()
             )
-            issued = _issue_pending_otp(
+            challenge = _create_pending_otp_row(
                 connection,
                 token_hash=token_hash,
+                reg_id=str(updated["registration_id"]),
                 channel=channel,
                 destination=new_dest,
-                recipient_name=str(reg_info["full_name"]),
             )
+            recipient_name = str(reg_info["full_name"])
     except DBAPIError as exc:
-        if "23505" in str(exc) or "already exists" in str(exc).lower():
-            return _error("EMAIL_EXISTS", "An account with this email already exists.", 409)
-        if "cooldown" in str(exc).lower():
-            return _error("COOLDOWN_ACTIVE", "Please wait before requesting a new code.", 429)
-        return _error("UPDATE_FAILED", "Could not update contact details.", 400)
+        return _db_error_response(
+            exc,
+            default_code="UPDATE_FAILED",
+            default_message="Could not update contact details.",
+        )
 
-    del_info = issued["delivery"]
+    del_info = _dispatch_and_record_pending_otp(
+        engine, challenge=challenge, channel=channel, recipient_name=recipient_name
+    )
     return jsonify(
         {
             "updated": True,
@@ -1549,8 +1728,8 @@ def pending_registration_change_contact():
             "phone": updated["phone_e164"],
             "email_verified": bool(updated["email_verified"]),
             "phone_verified": bool(updated["phone_verified"]),
-            "challenge_id": issued["challenge_id"],
-            "resend_after": issued["resend_after"],
+            "challenge_id": challenge["challenge_id"],
+            "resend_after": challenge["resend_after"],
             "provider_mode": del_info.get("mode", "SANDBOX"),
             "delivery_status": del_info.get("status", "FAILED"),
             "message": (
@@ -1582,9 +1761,11 @@ def pending_registration_complete():
                 "Both email and WhatsApp mobile number must be verified before account creation.",
                 409,
             )
-        if "23505" in msg or "already" in msg:
-            return _error("ACCOUNT_EXISTS", "Registration already completed or email exists.", 409)
-        return _error("FINALIZATION_FAILED", "Pending registration expired or not found.", 400)
+        return _db_error_response(
+            exc,
+            default_code="FINALIZATION_FAILED",
+            default_message="Pending registration expired or could not be finalized.",
+        )
     return jsonify(finalized), 201
 
 
